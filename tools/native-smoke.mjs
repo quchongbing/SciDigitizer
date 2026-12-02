@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { mkdtemp, mkdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { extractArchive, hostPackageSuffixes, localPackageRoot } from "./desktop-platform.mjs";
 import { verifyPackageContents } from "./verify-release.mjs";
@@ -69,6 +70,25 @@ async function listen(server) {
 
 const appPortReservation = createServer();
 let origin;
+async function loadEmbeddedResource(path) {
+  // The headless WebView can request many modules at startup. Retry only
+  // transport errors on this test proxy, not missing resources or app errors.
+  let failure;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(origin + path, { signal: AbortSignal.timeout(8000) });
+      return {
+        status: response.status,
+        type: response.headers.get("content-type") ?? "application/octet-stream",
+        bytes: Buffer.from(await response.arrayBuffer()),
+      };
+    } catch (error) {
+      failure = error;
+      if (attempt < 2) await wait(200 * (attempt + 1));
+    }
+  }
+  throw new Error(`Native resource ${path} could not be read: ${failure.cause?.code ?? failure.message}`);
+}
 const harness = createServer(async (request, response) => {
   try {
     if ([callback, callback + "/state"].includes(request.url) && request.method === "POST") {
@@ -87,10 +107,8 @@ const harness = createServer(async (request, response) => {
       return;
     }
     if (requests.length < 20) requests.push(new URL(request.url, "http://localhost").pathname);
-    const upstream = await fetch(origin + request.url, { signal: AbortSignal.timeout(5000) });
-    const bytes = Buffer.from(await upstream.arrayBuffer());
-    const type = upstream.headers.get("content-type") ?? "application/octet-stream";
-    response.writeHead(upstream.status, { "content-type": type });
+    const { status, type, bytes } = await loadEmbeddedResource(request.url);
+    response.writeHead(status, { "content-type": type });
     response.end(type.includes("text/html") ? bytes.toString("utf8").replace("</head>", probeScript() + "</head>") : bytes);
   } catch (error) {
     settle({ error: error.message });
