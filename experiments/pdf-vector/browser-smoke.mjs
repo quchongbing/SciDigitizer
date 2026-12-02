@@ -47,7 +47,7 @@ const { close:closeServer, url } = await localWorkbench();
 const profile = await mkdtemp(join(tmpdir(),"scidigitizer-pdf-smoke-"));
 const downloads = join(profile,"downloads");
 let chrome, closed, socket;
-const failures = [], externalRequests = [];
+const failures = [], externalRequests = [], networkFailures = [];
 
 async function until(get,label,timeout=12000) {
   const stop = Date.now()+timeout;
@@ -102,6 +102,10 @@ try {
     const task = pending.get(data.id);
     if (task) { pending.delete(data.id); task(data); }
     if (data.method === "Runtime.exceptionThrown") failures.push(data.params.exceptionDetails.text);
+    if (data.method === "Network.loadingFailed") networkFailures.push(data.params.errorText);
+    if (data.method === "Network.responseReceived" && data.params.response.status >= 400) networkFailures.push([
+      data.params.response.status,data.params.response.url,
+    ]);
     if (data.method === "Page.fileChooserOpened") chooser = data.params;
     if (data.method === "Network.requestWillBeSent") {
       const target = new URL(data.params.request.url);
@@ -125,7 +129,7 @@ try {
     return result.result.value;
   }
   const inPdf = expression => evaluate(`(document => (${expression}))(document.querySelector("#experimental-pdf-view").contentDocument)`);
-  const when = (expr,label) => until(() => inPdf(expr),label);
+  const when = (expr,label) => until(() => inPdf(expr),label,new URL(url).protocol==="https:" ? 50000 : 12000);
   const $ = id => `document.getElementById(${JSON.stringify(id)})`;
   const click = id => inPdf(`${$(id)}.click()`);
   async function setLanguage(language) {
@@ -300,7 +304,7 @@ try {
     assert.ok(await evaluate('document.querySelector("#sample-select").getClientRects().length && document.querySelector("#project-upload").getClientRects().length'));
     await evaluate('document.querySelector(".experimental-import-more > summary").click()');
     await evaluate('document.querySelector("#experimental-pdf-mode").click()');
-    assert.equal(await evaluate('performance.getEntriesByType("resource").some(r=>r.name.includes("pdfjs-dist"))'),false);
+    assert.equal(await evaluate('performance.getEntriesByType("resource").some(r=>/pdfjs-dist|pdf-runtime/.test(r.name))'),false);
   }
   assert.equal(await evaluate('document.querySelector("#experimental-pdf-view").hasAttribute("src")'),false,
     "PDF workbench is not loaded by ordinary image mode");
@@ -312,7 +316,15 @@ try {
     assert.equal(await inPdf(`${$("crop")}.textContent`),"Select subplot");
     await setLanguage("zh");
   }
-  await when(`${$("status")}.textContent.includes("第 1 页已加载")`,"paper page 1");
+  const firstPdfStart=Date.now();
+  try { await when(`${$("status")}.textContent.includes("第 1 页已加载")`,"paper page 1"); }
+  catch(error) {
+    console.error("PDF page state:",await inPdf(`({status:${$("status")}.textContent,
+      filename:${$("filename")}.textContent,language:document.documentElement.lang,url:document.URL})`));
+    console.error({failures,networkFailures});
+    throw error;
+  }
+  console.log("First PDF page ready after",Date.now()-firstPdfStart,"ms",await inPdf(`document.defaultView.performance.getEntriesByType("resource").map(r=>[r.name.split("/").at(-1),Math.round(r.duration),r.transferSize])`));
   if (generated) {
     await evaluate('document.querySelector("#experimental-image-mode").click()');
     assert.ok(await evaluate('document.querySelector("#source-meta").textContent.includes("local-import.png") && document.querySelector("#experimental-pdf-view").hidden'));

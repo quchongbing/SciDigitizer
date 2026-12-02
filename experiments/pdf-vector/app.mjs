@@ -10,8 +10,9 @@ const NS = "http://www.w3.org/2000/svg";
 const stack = $("sheet"), overlay = $("overlay"), paper = $("paper");
 const viewer = $("viewport"), magnifier = $("magnifier-canvas");
 const limit = 80 * 1024 * 1024;
-const assetRoot = new URL(document.documentElement.hasAttribute("data-static-pdf")
-  ? "./pdf-runtime/" : "./node_modules/pdfjs-dist/",import.meta.url);
+const staticRuntime = document.documentElement.hasAttribute("data-static-pdf");
+const assetRoot = new URL(staticRuntime ? "./pdf-runtime/" : "./node_modules/pdfjs-dist/",import.meta.url);
+const pdfModule = name => new URL(`legacy/build/${name}${staticRuntime ? ".min" : ""}.mjs`,assetRoot);
 const pageWork = new Map();
 const panels=new Map(), lastPanel=new Map();
 let activePanel=null, nextPanel=1, source=null, exporting=false, importing=false;
@@ -915,9 +916,9 @@ async function openFile(file) {
       status(() => t("该文件不是 PDF。","This file is not a PDF."),true); return;
     }
     const digest=globalThis.crypto?.subtle ? await crypto.subtle.digest("SHA-256",bytes) : null;
-    pdfjs ??= await import(new URL("legacy/build/pdf.mjs",assetRoot));
+    pdfjs ??= await import(pdfModule("pdf"));
     if (generation !== fileGeneration) return;
-    pdfjs.GlobalWorkerOptions.workerSrc = new URL("legacy/build/pdf.worker.mjs",assetRoot).href;
+    pdfjs.GlobalWorkerOptions.workerSrc = pdfModule("pdf.worker").href;
     const task = loadingTask = pdfjs.getDocument({data:bytes,enableXfa:false,isEvalSupported:false,
       cMapUrl:new URL("cmaps/",assetRoot).href,cMapPacked:true,
       standardFontDataUrl:new URL("standard_fonts/",assetRoot).href,wasmUrl:new URL("wasm/",assetRoot).href,

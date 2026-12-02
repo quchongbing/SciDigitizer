@@ -30,9 +30,16 @@ await writeFile(join(out, "index.html"), html.replace(marker, "<script data-scid
 const frame = await readFile(join(root, pdf, "index.html"), "utf8");
 const frameMarker = /<html lang="zh-CN"(?: data-static-pdf)?>/;
 if (!frameMarker.test(frame)) throw new Error("Cannot locate the PDF frame entry.");
-await writeFile(join(out, pdf, "index.html"), frame.replace(frameMarker, '<html lang="zh-CN" data-static-pdf>'));
+// The frame itself is lazy. Request its modules concurrently once a PDF is picked.
+const preload = '  <link rel="modulepreload" href="./pdf-runtime/legacy/build/pdf.min.mjs">\n'
+  + '  <link rel="modulepreload" href="./pdf-runtime/legacy/build/pdf.worker.min.mjs">\n';
+const moduleEntry = '  <script type="module" src="app.mjs"></script>';
+const frameHtml = frame.replace(frameMarker, '<html lang="zh-CN" data-static-pdf>');
+if (!frameHtml.includes(moduleEntry)) throw new Error("Cannot locate the PDF frame module.");
+await writeFile(join(out, pdf, "index.html"), frameHtml.includes(preload)
+  ? frameHtml : frameHtml.replace(moduleEntry, preload + moduleEntry));
 for (const name of ["LICENSE", "cmaps", "standard_fonts", "iccs", "wasm",
-  "legacy/build/pdf.mjs", "legacy/build/pdf.worker.mjs", "legacy/build/pdf.renderer.mjs"]) {
+  "legacy/build/pdf.min.mjs", "legacy/build/pdf.worker.min.mjs", "legacy/build/pdf.renderer.min.mjs"]) {
   const dst = join(out, pdf, "pdf-runtime", name);
   await mkdir(dirname(dst), { recursive: true });
   await cp(join(runtime, name), dst, { recursive: true, dereference: true, errorOnExist: true, force: false });
