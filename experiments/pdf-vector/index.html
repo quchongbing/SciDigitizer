@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="zh-CN" data-static-pdf>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title data-pdf-en="SciDigitizer · PDF vector extraction">SciDigitizer · PDF 矢量提取</title>
+  <link rel="stylesheet" href="../../styles.css">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="workbench.css">
+  <script type="module" src="app.mjs"></script>
+</head>
+<body>
+  <header class="topbar pdf-topbar">
+    <div class="brand-block"><div class="brand-mark" aria-hidden="true">S</div><div class="brand-copy"><h1>SciDigitizer</h1><p data-pdf-en="PDF vector extraction · Beta">PDF 矢量提取 · 实验功能</p></div></div>
+    <a class="button button-ghost pdf-back" href="../../" data-pdf-en="Back to the workbench">返回工作台</a>
+  </header>
+  <main class="app-shell pdf-shell">
+    <aside class="control-panel controls" aria-label="PDF 提取控制面板" data-pdf-en-label="PDF extraction controls">
+      <section class="panel-section">
+        <div class="section-heading"><span class="step-number">1</span><div><h2 data-pdf-en="Choose a file">选择文件</h2><p data-pdf-en="Open a PDF or drop it into the workspace.">打开 PDF，或拖到工作区</p></div></div>
+        <label class="button button-secondary" for="pdf" data-pdf-en="Open PDF">打开 PDF</label>
+        <input id="pdf" type="file" accept="application/pdf,.pdf" class="visually-hidden">
+        <p id="filename" class="source-meta"><span data-pdf-en="No file selected">尚未选择文件</span></p>
+        <details class="project-tools"><summary data-pdf-en="Save or restore PDF project">保存或恢复 PDF 项目</summary>
+          <p class="status-line" data-pdf-en="Open the original PDF first. The project saves subplot settings, not the paper. Nothing restores automatically.">先打开原 PDF。项目保存各子图的设置，不包含论文；不会自动恢复。</p>
+          <div class="actions">
+            <button type="button" id="project-save" data-pdf-en="Save project" disabled>保存项目</button>
+            <button type="button" id="project-load" data-pdf-en="Restore project" disabled>恢复项目</button>
+            <input id="project-file" type="file" accept=".json,application/json" hidden>
+          </div>
+        </details>
+      </section>
+      <section class="panel-section">
+        <div class="section-heading"><span class="step-number">2</span><div><h2 data-pdf-en="Plot area">绘图区</h2><p data-pdf-en="Each new box adds a subplot; earlier selections and calibrations are kept.">每个新框选都会新增子图，不覆盖之前的选择和标定。</p></div></div>
+        <div class="actions">
+          <button id="crop" class="button button-secondary" data-pdf-en="Select subplot" disabled>框选子图</button>
+          <button id="raster" class="button button-ghost" data-pdf-en="Switch to image tracing" disabled>转为图片提取</button>
+        </div>
+        <div id="subplot-tools" hidden>
+          <label for="subplot-list" data-pdf-en="Project subplots">项目子图</label>
+          <select id="subplot-list"></select>
+          <div class="actions"><input id="subplot-name" maxlength="100" aria-label="子图名称" data-pdf-en-label="Subplot name">
+          <button type="button" id="subplot-remove" data-pdf-en="Remove subplot">移除此子图</button></div>
+        </div>
+      </section>
+      <section class="panel-section">
+        <details id="calibration">
+          <summary class="section-heading"><span class="step-number">3</span><span><strong data-pdf-en="Axis calibration">坐标标定</strong><small id="calibration-status"></small></span></summary>
+          <label class="pdf-dual-toggle"><input type="checkbox" id="dual-y"><span data-pdf-en="Dual Y axes">双 Y 轴</span></label>
+          <p class="status-line" id="calibration-help"></p>
+          <button id="start-calibration" class="button button-secondary" type="button" disabled></button>
+          <div id="axes"></div>
+          <label class="calibration-snap-toggle" for="snap-ticks"><input type="checkbox" id="snap-ticks" checked>
+            <span><strong data-pdf-en="Snap to nearby vector ticks">吸附到附近的矢量刻度</strong><small data-pdf-en="Snaps the position only; enter the value yourself.">只微调位置，不填写数值。</small></span>
+          </label>
+          <div id="pdf-refine" class="calibration-refine" hidden>
+            <div class="calibration-refine-heading"><strong id="refine-label"></strong><span>PDF pt</span></div>
+            <div class="calibration-refine-controls">
+              <button type="button" data-nudge="-1">−1</button><button type="button" data-nudge="-0.1">−0.1</button>
+              <label><span data-pdf-en="Page position">页面位置</span><input type="number" id="tick-position" step="any"></label>
+              <button type="button" data-nudge="0.1">+0.1</button><button type="button" data-nudge="1">+1</button>
+            </div>
+          </div>
+        </details>
+      </section>
+      <section class="panel-section">
+        <div class="section-heading"><span class="step-number">4</span><div><h2 data-pdf-en="Choose data">选择数据</h2><p id="candidate-summary"></p></div></div>
+        <label class="pdf-extract-kind"><span data-pdf-en="Extract">提取对象</span>
+          <select id="pdf-extract-kind">
+            <option value="paths" data-pdf-en="Curve paths">曲线路径</option>
+            <option value="markers" data-pdf-en="Marker centers only">仅标记中心</option>
+          </select>
+        </label>
+        <div id="marker-tools" class="actions" hidden>
+          <label><input id="auto-legend" type="checkbox" checked>
+            <span data-pdf-en="Detect legend">自动识别图例</span></label>
+          <button id="exclude-legend" type="button" aria-pressed="false" data-pdf-en="Draw legend exclusion">框选图例以排除</button>
+          <button id="clear-legend" type="button" data-pdf-en="Clear drawn exclusions">清除手动画框</button>
+        </div>
+        <p id="marker-hint" class="status-line" hidden></p>
+        <div id="candidate-tools" class="actions" hidden>
+          <button id="select-recommended" data-pdf-en="Select recommended">选中推荐</button>
+          <button id="deselect" data-pdf-en="Clear selection">取消全选</button>
+          <label><input id="all-candidates" type="checkbox"> <span data-pdf-en="Show other objects">显示其它图元</span></label>
+        </div>
+        <ul id="candidates"></ul>
+      </section>
+      <section class="panel-section">
+        <div class="section-heading"><span class="step-number">5</span><div><h2 data-pdf-en="Review and export">检查与导出</h2><p id="export-summary"></p></div></div>
+        <div id="curve-name-editor" class="curve-name-editor" hidden>
+          <p><span data-pdf-en="Curve names">曲线名称</span> <small data-pdf-en="X and Y exported side by side">每条曲线的 X、Y 并列导出</small></p>
+          <button id="assign-axes-by-style" type="button" data-pdf-en="Solid → left axis; dashed → right axis" hidden>实线→左轴，虚线→右轴</button>
+          <div id="curve-names"></div>
+        </div>
+        <div class="actions">
+          <button id="csv" class="button button-primary" data-pdf-en="Save CSV" disabled>保存 CSV</button>
+          <select id="csv-mode" aria-label="CSV 坐标类型" data-pdf-en-label="CSV coordinate system" disabled>
+            <option value="page" data-pdf-en="Page coordinates (pt)">页面坐标（pt）</option>
+            <option value="physical" data-pdf-en="Calibrated coordinates">物理坐标</option>
+          </select>
+        </div>
+        <div class="actions"><button type="button" id="project-csv" disabled data-pdf-en="Export all subplots (calibrated CSV)">导出所有子图（标定 CSV）</button></div>
+        <details class="path-detail-export">
+          <summary data-pdf-en="Other export options">其他导出选项</summary>
+          <button id="svg" class="button button-ghost" data-pdf-en="Export SVG" disabled>导出 SVG</button>
+          <button id="csv-details" class="button button-ghost" data-pdf-en="Export CSV with path IDs, line styles, and segments" disabled>导出带路径编号、线型和分段的 CSV</button>
+        </details>
+        <p class="status-line" data-pdf-en="Curves come from the published figure, not the authors' raw data.">曲线来自发表图形，不是作者原始数据。</p>
+      </section>
+    </aside>
+    <section class="workspace pdf-workspace" aria-label="PDF 页面预览" data-pdf-en-label="PDF page preview">
+      <div class="workspace-toolbar pdf-toolbar">
+        <div class="page-group">
+          <button id="previous" type="button" data-pdf-en="‹ Previous" aria-label="上一页" data-pdf-en-label="Previous page" disabled>‹ 上一页</button>
+          <form id="page-form">
+            <label for="page" data-pdf-en="Page">页码</label>
+            <input id="page" type="number" min="1" step="1" value="1" disabled aria-label="页码" data-pdf-en-label="Page number" required>
+            <span id="page-count">/ —</span>
+            <button id="jump-page" type="submit" data-pdf-en="Go" disabled>跳转</button>
+          </form>
+          <button id="next" type="button" data-pdf-en="Next ›" disabled>下一页 ›</button>
+        </div>
+        <label for="zoom" data-pdf-en="Zoom">缩放</label>
+        <select id="zoom" disabled><option value="1" data-pdf-en="Fit width">适合宽度</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option></select>
+        <span class="wheel-page-tip" data-pdf-en="Keep scrolling at a page edge to turn the page.">到页边继续滚动可翻页</span>
+      </div>
+      <div class="pdf-status-block">
+        <p id="status" class="status" role="status"></p>
+        <p id="vector-limit" class="status error" role="status" hidden
+          data-pdf-en="Vector results are incomplete: this page exceeded the geometry limits. Successfully read paths remain available.">
+          矢量提取不完整：此页超过几何复杂度上限，已成功解析的曲线仍可使用。
+        </p>
+      </div>
+      <div id="viewport" class="viewport">
+        <div id="empty" class="empty" data-pdf-en="Open a paper, choose a page, then drag a box around a subplot.">打开论文，选择页码，再拖动框住一个子图。</div>
+        <div id="sheet" class="sheet" hidden>
+          <canvas id="paper" aria-label="所选 PDF 页" data-pdf-en-label="Selected PDF page"></canvas>
+          <svg id="overlay" tabindex="0" aria-label="绘图区及曲线预览。选中十字标记后可拖动或按四个方向键微调。" data-pdf-en-label="Plot and curve preview. Select a crosshair, then drag it or use the arrow keys to refine it."></svg>
+        </div>
+      </div>
+    </section>
+    <aside class="pdf-review" aria-label="PDF 放大镜" data-pdf-en-label="PDF magnifier">
+      <section class="pdf-magnifier">
+        <div class="magnifier-heading"><strong data-pdf-en="Magnifier">放大镜</strong><span id="magnifier-position"></span></div>
+        <div id="magnifier-data" class="pdf-magnifier-data" hidden>
+          <p data-pdf-en="Calibrated coordinates">标定坐标</p>
+          <dl>
+            <div data-coordinate="x" hidden><dt>X</dt><dd></dd></div>
+            <div data-coordinate="y" hidden><dt></dt><dd></dd></div>
+            <div data-coordinate="yr" hidden><dt data-pdf-en="Right Y">右 Y</dt><dd></dd></div>
+          </dl>
+        </div>
+        <canvas id="magnifier-canvas" width="300" height="300"></canvas>
+        <p class="magnifier-hint" data-pdf-en="The crosshair shows the exact click position. Arrow keys move the selected tick 1 pt (0.1 pt with Shift).">十字中心就是落点。方向键移动选中的标定点 1 pt，Shift + 方向键移动 0.1 pt。</p>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>

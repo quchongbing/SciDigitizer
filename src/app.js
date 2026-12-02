@@ -24,23 +24,23 @@ import {
   validateCalibration,
   valueStepForPixelNudge,
   valueToPixel,
-} from "./core.js?v=0.20.0-preview.3.23";
+} from "./core.js?v=0.21.0";
 
 import {
   isDuplicateGuidePoint,
   prepareRestoredTrace,
   prepareTraceOutput,
   selectExistingDataPoints,
-} from "./trace-output.js?v=0.20.0-preview.3.23";
+} from "./trace-output.js?v=0.21.0";
 
-import { runComputeOperation } from "./compute-engine.js?v=0.20.0-preview.3.23";
-import { createComputeClient } from "./compute-client.js?v=0.20.0-preview.3.23";
+import { runComputeOperation } from "./compute-engine.js?v=0.21.0";
+import { createComputeClient } from "./compute-client.js?v=0.21.0";
 
 import {
   pickRasterImageFile,
   rasterImageDisplayName,
   validateRasterImageFile,
-} from "./image-import.js?v=0.20.0-preview.3.23";
+} from "./image-import.js?v=0.21.0";
 
 import {
   alignmentCorrectionDegrees,
@@ -48,27 +48,27 @@ import {
   normalizeRotationDegrees,
   renderRotatedImage,
   splitRotationDegrees,
-} from "./image-transform.js?v=0.20.0-preview.3.23";
+} from "./image-transform.js?v=0.21.0";
 
 import {
   cloneSerializable,
   createEditSession,
   fingerprintImageData,
-} from "./edit-session.js?v=0.20.0-preview.3.23";
+} from "./edit-session.js?v=0.21.0";
 
 import {
   detectFrameQuadrilateral,
   detectPerspectiveFrame,
   estimateAxisSkew,
   warpPerspectiveRgba,
-} from "./image-geometry.js?v=0.20.0-preview.3.23";
+} from "./image-geometry.js?v=0.21.0";
 
 import {
   initializeI18n,
   refreshTranslations,
   setLanguage,
   translateMessage,
-} from "./i18n.js?v=0.20.0-preview.3.23";
+} from "./i18n.js?v=0.21.0";
 
 initializeI18n();
 
@@ -175,7 +175,7 @@ let targetSelectionSequence = 0;
 let traceTaskSequence = 0;
 
 const computeClient = createComputeClient({
-  workerUrl: new URL("src/trace-worker.js?v=0.20.0-preview.3.23", document.baseURI).href,
+  workerUrl: new URL("src/trace-worker.js?v=0.21.0", document.baseURI).href,
 });
 
 function currentComputeImage() {
@@ -207,13 +207,17 @@ function runBackgroundOperation(operation, payload) {
 const editableControlSelectors = [
   "#x-scale", "#y-scale", "#x-value-1", "#x-value-2", "#x-value-3", "#x-value-4", "#x-value-5",
   "#y-value-1", "#y-value-2", "#y-value-3", "#y-value-4", "#y-value-5", "#x-label", "#y-label",
-  "#series-label", "#color-threshold", "#max-jump", "#max-gap", "#sampling-mode",
+  "#series-label", "#extraction-mode", "#color-threshold", "#max-jump", "#max-gap", "#sampling-mode",
   "#peak-density", "#peak-width", "#noise-density", "#noise-window", "#strict-guide",
   "#target-style", "#trace-orientation", "#path-refinement", "#trace-point-count", "#export-density",
   "#trace-corridor-width", "#trace-corridor-mode", "#calibration-snap",
 ];
 
 let imageLoadSequence = 0;
+function manualPicking() {
+  return $("#extraction-mode").value === "manual";
+}
+
 function colorToCss(color, fallback = "#111111") {
   if (!color || ![color.r, color.g, color.b].every(Number.isFinite)) return fallback;
   return `rgb(${Math.round(color.r)} ${Math.round(color.g)} ${Math.round(color.b)})`;
@@ -621,6 +625,7 @@ function restoreEditableSnapshot(snapshot) {
   invalidateTraceCorridor();
   $("#trace-corridor-mode").value = snapshot.controls?.["#trace-corridor-mode"]
     ?? (state.traceOrientation === "parametric" ? "strict" : "local");
+  $("#extraction-mode").value = "auto"; // Legacy drafts predate manual picking.
   for (const [selector, value] of Object.entries(snapshot.controls ?? {})) {
     const element = $(selector);
     if (!element) continue;
@@ -731,7 +736,7 @@ function syncModeControls() {
     button?.classList.toggle("button-accent", active);
     button?.setAttribute("aria-pressed", String(active));
   }
-  canvas.classList.toggle("mode-active", Boolean(state.mode));
+  canvas.classList.toggle("mode-active", Boolean(state.mode || (manualPicking() && state.plotRect)));
   canvas.classList.toggle("corridor-mode", state.mode === "corridor-pen" || state.mode === "corridor-erase");
 
   const magnifierHint = $("#magnifier-hint");
@@ -786,7 +791,7 @@ function resetExtraction({ keepCalibrationValues = true } = {}) {
   plotDetectionSequence += 1;
   state.traceStale = false;
   state.traceError = null;
-  $("#trace-corridor-mode").value = "strict";
+  $("#trace-corridor-mode").value = "local";
   interferenceScanSequence += 1;
   colorDiscoverySequence += 1;
   targetSelectionSequence += 1;
@@ -1255,12 +1260,12 @@ function drawGuideAnchors(drawingContext = context, transform = null) {
 }
 
 function pathReviewRegions() {
-  if (state.traceStale) return [];
+  if (manualPicking() || state.traceStale) return [];
   return findPathReviewRegions(state.path, state.plotRect);
 }
 
 function pathAmbiguityTarget() {
-  if (state.traceStale) return null;
+  if (manualPicking() || state.traceStale) return null;
   const evidencePath = state.rawPath.length ? state.rawPath : state.path;
   return findMostInformativeAmbiguity(evidencePath, state.plotRect, state.anchors);
 }
@@ -2029,6 +2034,8 @@ function renderSeriesList() {
     const distributionLabel = series.parameters?.targetStyle === "markers"
       ? objectLabel
       : objectLabel ? `${objectLabel} · ${samplingLabel}` : samplingLabel;
+    const methodSummary = series.parameters?.extractionMode === "manual" ? "手动取点"
+      : `${guideCount} 引导点 · ${distributionLabel} · ${coverage}% 观测`;
     const safeLabel = escapeHtml(series.label || `Curve ${index + 1}`);
     const safeSeriesId = escapeHtml(series.id);
     const color = seriesTargetColor(series, index);
@@ -2040,7 +2047,7 @@ function renderSeriesList() {
         <span class="series-color" style="background:${color}" title="目标曲线采样颜色"></span>
         <div class="series-copy">
           <strong data-i18n-skip>${safeLabel}</strong>
-          <span>${displayPointCount} 数据点 · ${guideCount} 引导点 · ${distributionLabel} · ${coverage}% 观测 · ${visibilityStatus}</span>
+          <span>${displayPointCount} 数据点 · ${methodSummary} · ${visibilityStatus}</span>
         </div>
         <div class="series-actions">
           <button type="button" data-action="visibility" aria-pressed="${Boolean(series.visible)}">${visibilityLabel}</button>
@@ -2162,7 +2169,7 @@ function deleteGuideAnchor(index) {
 }
 
 function sortDataPoints() {
-  if (state.traceOrientation === "parametric") {
+  if (manualPicking() || state.traceOrientation === "parametric") {
     // The array itself is the editable traversal. Sorting a loop by X or Y
     // would split it into two branches and corrupt export order.
   } else if (state.traceOrientation === "vertical") {
@@ -2222,7 +2229,7 @@ function minimumTraceAnchorCount() {
 }
 
 function syncPointCountInput() {
-  if (state.path.length) $("#trace-point-count").value = String(state.path.length);
+  if (!manualPicking() && state.path.length) $("#trace-point-count").value = String(state.path.length);
 }
 
 function syncPointCursor() {
@@ -2286,11 +2293,12 @@ function updatePointListRow(point) {
   yInput.step = pointCoordinateInputStep(point, "y");
   const originLabel = point.anchor
     ? "引导基准点"
-    : point.origin === "manual" ? "用户新增" : point.observed === false ? "遮挡推断" : "自动追踪";
+    : point.origin === "manual" ? "用户新增" : point.penInferred ? "Pen 路径估计" : point.observed === false ? "遮挡推断" : "自动追踪";
   const uncertainty = Number.isFinite(point.inferenceUncertainty)
     ? ` · 估计不确定度 ±${formatNumber(point.inferenceUncertainty, 3)} px`
     : "";
-  const inferenceModel = point.inferenceModel ? ` · 遮挡恢复 ${point.inferenceModel}` : "";
+  const inferenceModel = point.penInferred ? " · 已涂路径，非原图观测"
+    : point.inferenceModel ? ` · 遮挡恢复 ${point.inferenceModel}` : "";
   const corridorLabel = point.corridorConstrained ? " · Pen 边界修正" : "";
   const coordinateUncertainty = pointCoordinateUncertaintyText(point);
   row.title = `pixel (${formatNumber(point.x, 8)}, ${formatNumber(point.y, 8)}) · ${originLabel}${inferenceModel}${uncertainty}${coordinateUncertainty}${corridorLabel}`;
@@ -2304,7 +2312,7 @@ function renderPointList() {
   $("#point-x-heading").textContent = calibrated ? ($("#x-label").value.trim() || "x") : "x (px)";
   $("#point-y-heading").textContent = calibrated ? ($("#y-label").value.trim() || "y") : "y (px)";
   if (!state.path.length) {
-    const message = state.editingSeriesId
+    const message = manualPicking() ? "点击绘图区添加第一个数据点" : state.editingSeriesId
       ? "当前编辑曲线已清空；可重新自动追踪，或重置当前曲线恢复已存版本"
       : state.series.length
         ? '当前没有正在编辑的曲线；点击已存曲线的“编辑”载入坐标'
@@ -2330,11 +2338,11 @@ function renderPointList() {
     const yStep = pointCoordinateInputStep(point, "y");
     const originLabel = point.anchor
       ? "引导基准点"
-      : point.origin === "manual" ? "用户新增" : point.observed === false ? "遮挡推断" : "自动追踪";
+      : point.origin === "manual" ? "用户新增" : point.penInferred ? "Pen 路径估计" : point.observed === false ? "遮挡推断" : "自动追踪";
     const uncertainty = Number.isFinite(point.inferenceUncertainty)
       ? ` · 估计不确定度 ±${formatNumber(point.inferenceUncertainty, 3)} px`
       : "";
-    const inferenceModel = point.inferenceModel
+    const inferenceModel = point.penInferred ? " · 已涂路径，非原图观测" : point.inferenceModel
       ? ` · 遮挡恢复 ${point.inferenceModel}`
       : "";
     const reviewLabel = reviewPointIndices.has(index) ? " · 当前智能复核区" : "";
@@ -2361,10 +2369,11 @@ function escapeHtml(value) {
 
 function activeTraceParameters() {
   return {
+    extractionMode: manualPicking() ? "manual" : "auto",
     threshold: Number($("#color-threshold").value),
     maxJump: Number($("#max-jump").value),
     maxGap: Number($("#max-gap").value),
-    pointCount: state.path.length || activeTracePointCount(),
+    pointCount: manualPicking() ? state.path.length : state.path.length || activeTracePointCount(),
     strictGuidance: $("#strict-guide").checked,
     targetStyle: $("#target-style").value,
     automaticMarkerSeries: automaticMarkerSeriesActive(),
@@ -2552,6 +2561,7 @@ function beginReviewResolution() {
 }
 
 function updateUi() {
+  const manual = manualPicking();
   document.documentElement.dataset.computeMode = computeClient.mode();
   document.documentElement.dataset.computeBusy = state.computeBusy ?? "idle";
   document.documentElement.dataset.traceState = state.traceStale ? "stale" : "current";
@@ -2560,7 +2570,9 @@ function updateUi() {
   }
   syncModeControls();
   if (!state.mode) {
-    $("#mode-hint").textContent = state.seedColor
+    $("#mode-hint").textContent = manual
+      ? (state.plotRect ? "点击绘图区逐个取点；拖动圆圈可调整位置" : "请先在第 2 步框选绘图区")
+      : state.seedColor
       ? "左键空白处新增 · 拖动圆圈/菱形 · 右键删除附近最近的普通点"
       : "可继续标定或调整追踪参数";
   }
@@ -2599,7 +2611,9 @@ function updateUi() {
   const coordinateAudit = syncCalibrationQuality();
   syncSavedCalibrationControls();
 
-  if (state.seedColor) {
+  if (manual) {
+    $("#seed-status").textContent = `手动取点 · ${state.path.length} 点`;
+  } else if (state.seedColor) {
     const { r, g, b } = state.seedColor;
     $("#seed-swatch").style.background = `rgb(${r} ${g} ${b})`;
     const guideText = `${state.anchors.length || 1} 个引导基准点`;
@@ -2638,12 +2652,20 @@ function updateUi() {
     || (requestedOrientation === "auto" && state.traceOrientation === "parametric"));
   $("#trace-2d-settings-help").hidden = !parametricMode;
   const hasTarget = Boolean(state.seedColor);
+  const modeLocked = Boolean(hasTarget || state.path.length || state.editingSeriesId || state.traceCorridorOperations.length);
+  $("#extraction-mode").disabled = state.rotationPreviewActive || Boolean(state.computeBusy) || modeLocked;
+  $("#extraction-mode-lock").hidden = !modeLocked;
+  $("#manual-pick-help").hidden = !manual;
+  $(".trace-type-options").hidden = manual;
+  $(".advanced-options.trace-option-details").hidden = manual;
+  $("#trace-primary-action").hidden = manual;
+  $("#trace-curve").hidden = manual;
   $("#trace-primary-action").classList.toggle("has-target", hasTarget);
-  $("#trace-refinement-tools").hidden = !hasTarget;
-  $("#trace-assist-tools").hidden = !state.plotRect;
-  $("#trace-output-options").hidden = !hasTarget;
-  $("#trace-current-actions").hidden = !hasTarget && !state.editingSeriesId;
-  $("#save-series").hidden = !state.path.length && !state.series.length;
+  $("#trace-refinement-tools").hidden = manual || !hasTarget;
+  $("#trace-assist-tools").hidden = manual || !state.plotRect;
+  $("#trace-output-options").hidden = manual || !hasTarget;
+  $("#trace-current-actions").hidden = !modeLocked;
+  $("#save-series").hidden = !state.path.length && (manual || !state.series.length);
   $("#restart-session").disabled = !state.image;
   syncDraftRecovery();
   $("#pick-seed").disabled = Boolean(state.computeBusy);
@@ -2655,9 +2677,11 @@ function updateUi() {
   $("#target-style-summary").textContent = $("#target-style").selectedOptions[0]?.textContent ?? "自动 / 普通曲线";
   $("#trace-point-count-summary").textContent = `${$("#trace-point-count").value} 点`;
   const minimumAnchors = minimumTraceAnchorCount();
-  $("#trace-curve").disabled = Boolean(state.computeBusy)
+  $("#trace-curve").disabled = manual || Boolean(state.computeBusy)
     || !(state.imageData && state.plotRect && state.seedColor && state.anchors.length >= minimumAnchors);
   $("#retry-trace").disabled = $("#trace-curve").disabled;
+  $("#use-local-pen").hidden = true;
+  $("#use-local-pen").disabled = $("#trace-curve").disabled;
   $("#trace-error").hidden = !state.traceStale;
   $("#trace-error-title").textContent = state.computeBusy ? "正在重新追踪…" : "追踪未完成";
   $("#trace-error-history").hidden = !state.path.length;
@@ -2668,7 +2692,10 @@ function updateUi() {
     const mask = traceCorridorMask();
     if (mask?.mode === "strict") {
       const outside = state.anchors.flatMap((point, index) => inclusionMaskAllows(mask, canvas.width, point.x, point.y) ? [] : [`A${index + 1}`]);
-      if (outside.length) $("#trace-error-message").textContent = `${outside.join(", ")} · ${translateMessage("引导点在 Pen 外；请补涂完整路径，或选择局部辅助。引导点不会被移动或删除。")}`;
+      if (outside.length) {
+        $("#trace-error-message").textContent = `${outside.join(", ")} · ${translateMessage("引导点在 Pen 外；请补涂完整路径，或选择局部辅助。引导点不会被移动或删除。")}`;
+        $("#use-local-pen").hidden = false;
+      }
     }
   }
   $("#add-guide").disabled = Boolean(state.computeBusy) || !(state.plotRect && state.seedColor);
@@ -2682,7 +2709,7 @@ function updateUi() {
       : "默认保留同色散点；添加至少 4 个引导点后可启用强约束")
     : "拒绝偏离引导走廊的同色分支；普通曲线无需开启";
   const patternedLineMode = ["dashed", "dashdot", "dotted"].includes($("#target-style").value);
-  $("#trace-point-count").disabled = Boolean(state.computeBusy) || state.traceStale;
+  $("#trace-point-count").disabled = manual || Boolean(state.computeBusy) || state.traceStale;
   $("#sampling-mode").disabled = markerMode || parametricMode;
   $("#peak-density").disabled = markerMode || parametricMode;
   $("#peak-width").disabled = markerMode || parametricMode;
@@ -2704,9 +2731,9 @@ function updateUi() {
       : $("#target-style").value === "noisy"
         ? "适合带抖动的实验连续线：降低曲率平滑约束，并在快速波动处增加采样点。右键菱形可删除引导点。"
       : "普通曲线只需选择目标即可；分叉、重叠或遮挡时再添加引导点并打开可选辅助工具。";
-  $("#clear-curve").disabled = !(state.path.length || state.seedColor || state.editingSeriesId);
+  $("#clear-curve").disabled = !modeLocked;
   $("#clear-all-points").disabled = state.path.length === 0;
-  $("#save-series").disabled = Boolean(state.computeBusy) || state.traceStale || (!state.path.length && !state.series.length);
+  $("#save-series").disabled = Boolean(state.computeBusy) || state.traceStale || (!state.path.length && (manual || !state.series.length));
   $("#add-exclusion").disabled = !state.plotRect;
   $("#exclude-trace").disabled = !state.plotRect;
   $("#undo-exclusion").disabled = state.exclusions.length === 0;
@@ -2726,6 +2753,8 @@ function updateUi() {
     ? (state.editingSeriesId ? "更新当前曲线 · 准备下一条" : "保存当前曲线 · 准备下一条")
     : "开始下一条曲线";
   const exportCurves = curvesForExport();
+  $("#manual-export-help").hidden = !exportCurves.some(curve => curve.parameters?.extractionMode === "manual");
+  $("#export-density").disabled = exportCurves.length > 0 && exportCurves.every(curve => curve.parameters?.extractionMode === "manual");
   const exportCalibrationErrors = exportCurves.flatMap(curveCalibrationErrors);
   const staleSavedCurve = exportCurves.find((curve) => curve.traceStale);
   const outdated = Boolean(state.computeBusy) || state.traceStale || Boolean(staleSavedCurve);
@@ -2788,7 +2817,9 @@ function updateUi() {
   }
   const qualityElement = $("#quality-status");
   qualityElement.className = "quality-status empty";
-  if (state.path.length) {
+  if (manual && state.path.length) {
+    qualityElement.textContent = "手动取点：请对照原图复核位置";
+  } else if (state.path.length) {
     const quality = assessPathQuality(state.path, state.plotRect);
     qualityElement.className = `quality-status ${quality.grade}`;
     const lead = `质量 ${quality.score}/100`;
@@ -2798,9 +2829,12 @@ function updateUi() {
   } else if (state.editingSeriesId) {
     qualityElement.textContent = "当前编辑曲线没有数据点 · 可重新追踪，或重置以恢复已保存数据";
   } else if (state.series.length) {
-    const scores = state.series.map((series) => assessPathQuality(series.path, state.plotRect).score);
-    qualityElement.className = `quality-status ${Math.min(...scores) >= 85 ? "good" : Math.min(...scores) >= 65 ? "review" : "poor"}`;
-    qualityElement.textContent = `已保存 ${scores.length} 条曲线 · 最低质量分 ${Math.min(...scores)}/100`;
+    const scores = state.series.filter(series => series.parameters?.extractionMode !== "manual")
+      .map(series => assessPathQuality(series.path, state.plotRect).score);
+    if (scores.length) qualityElement.className = `quality-status ${Math.min(...scores) >= 85 ? "good" : Math.min(...scores) >= 65 ? "review" : "poor"}`;
+    qualityElement.textContent = scores.length
+      ? `已保存 ${state.series.length} 条曲线 · 最低质量分 ${Math.min(...scores)}/100`
+      : "手动取点：请对照原图复核位置";
   } else {
     qualityElement.textContent = "等待曲线路径";
   }
@@ -2830,13 +2864,21 @@ function setZoom(percent) {
 }
 
 function fitZoom() {
+  fitToWorkspace = true;
   const displayImage = currentDisplayImage();
-  if (!displayImage) return;
+  if (!displayImage || !scroller.clientWidth || !scroller.clientHeight) return;
   const availableWidth = scroller.clientWidth - 70;
   const availableHeight = scroller.clientHeight - 70;
-  const fit = Math.min(1.5, availableWidth / canvas.width, availableHeight / canvas.height);
+  const fit = Math.min(2, availableWidth / canvas.width, availableHeight / canvas.height);
   setZoom(Math.max(20, Math.floor(fit * 100)));
 }
+
+// A hidden workspace has no usable dimensions. Observe its actual layout
+// so first reveal and window resizing fit the image, but never undo manual zoom.
+let fitToWorkspace = true;
+new ResizeObserver(() => {
+  if (fitToWorkspace && scroller.clientWidth && scroller.clientHeight) fitZoom();
+}).observe(scroller);
 
 function isPlainRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -3123,6 +3165,7 @@ function applyProject(project) {
     };
   };
   const restoredActive = activeCurve ? restoreCurve(activeCurve, "active") : null;
+  $("#extraction-mode").value = restoredActive?.parameters?.extractionMode === "manual" ? "manual" : "auto";
   state.seed = restoredActive?.seed ?? null;
   state.seedColor = restoredActive?.seedColor ?? null;
   state.anchors = restoredActive?.anchors ?? [];
@@ -3176,7 +3219,8 @@ function applyProject(project) {
   $("#path-refinement").value = activeCurve?.parameters?.refinementMode ?? "full";
   $("#trace-corridor-mode").value = restoredActive?.parameters?.corridorMode ?? "strict";
   $("#trace-corridor-width").value = String(activeCurve?.parameters?.corridorWidth ?? 24);
-  $("#trace-point-count").value = String(state.path.length || normalizeTracePointCount(activeCurve?.parameters?.pointCount));
+  $("#trace-point-count").value = manualPicking() ? $("#trace-point-count").defaultValue
+    : String(state.path.length || normalizeTracePointCount(activeCurve?.parameters?.pointCount));
   state.magnifierPoint = { x: canvas.width / 2, y: canvas.height / 2 };
   syncRangeOutputs();
   updateUi();
@@ -3324,13 +3368,13 @@ function importTransferredRasterImages(files, options = {}) {
 }
 
 function retraceIfReady(options) {
-  if (!state.seedColor || !state.plotRect || state.anchors.length < minimumTraceAnchorCount()) return false;
+  if (manualPicking() || !state.seedColor || !state.plotRect || state.anchors.length < minimumTraceAnchorCount()) return false;
   void traceCurrentCurve(options);
   return true;
 }
 
 async function traceCurrentCurve({ silent = false, refreshHistory = true } = {}) {
-  if (state.rotationPreviewActive || !state.imageData || !state.plotRect || !state.anchors.length || !state.seedColor) return false;
+  if (manualPicking() || state.rotationPreviewActive || !state.imageData || !state.plotRect || !state.anchors.length || !state.seedColor) return false;
   const taskId = ++traceTaskSequence;
   const seedAnchorId = state.seed?.anchorId;
   state.ambiguityResolutionTarget = null;
@@ -3355,6 +3399,7 @@ async function traceCurrentCurve({ silent = false, refreshHistory = true } = {})
     const outputOptions = {
       inclusionMask, width: canvas.width, height: canvas.height, rect: state.plotRect,
       parameters: activeSamplingParameters(), count: activeTracePointCount(),
+      requireCurveSegment: true,
     };
     const inputGuides = state.anchors.map((point) => ({ ...point }));
     const requestedParameters = { ...activeTraceParameters() };
@@ -3540,7 +3585,7 @@ function updateCursorReadout(point) {
 function clearActiveCurve({ keepLabel = false, keepTargetStyle = false } = {}) {
   state.traceStale = false;
   state.traceError = null;
-  $("#trace-corridor-mode").value = "strict";
+  $("#trace-corridor-mode").value = "local";
   targetSelectionSequence += 1;
   traceTaskSequence += 1;
   state.computeBusy = null;
@@ -3674,7 +3719,7 @@ function availableColorSuggestions() {
 function syncColorSuggestionUi() {
   const panel = $("#color-suggestions");
   const list = $("#color-suggestion-list");
-  const suggestions = state.seedColor ? [] : availableColorSuggestions();
+  const suggestions = manualPicking() || state.seedColor ? [] : availableColorSuggestions();
   panel.hidden = suggestions.length === 0;
   list.replaceChildren(...suggestions.map((suggestion, index) => {
     const button = document.createElement("button");
@@ -3693,7 +3738,7 @@ function syncColorSuggestionUi() {
 }
 
 async function scanColorSuggestions() {
-  if (!state.imageData || !state.plotRect) return [];
+  if (manualPicking() || !state.imageData || !state.plotRect) return [];
   const scanId = ++colorDiscoverySequence;
   const plotRect = { ...state.plotRect };
   await new Promise((resolve) => window.requestAnimationFrame(resolve));
@@ -3751,7 +3796,8 @@ function acceptExclusionSuggestions({ all = false } = {}) {
 }
 
 function addDataPoint(point) {
-  if (state.traceStale || state.rotationPreviewActive || !state.seedColor || !pointInsidePlot(point)) return false;
+  const manual = manualPicking();
+  if (state.traceStale || state.rotationPreviewActive || (!manual && !state.seedColor) || !pointInsidePlot(point)) return false;
   const dataPoint = createDataPoint({
     x: point.x,
     y: point.y,
@@ -3760,23 +3806,25 @@ function addDataPoint(point) {
     candidateCount: 1,
     thickness: 1,
     userEdited: true,
-    marker: $("#target-style").value === "markers",
+    marker: !manual && $("#target-style").value === "markers",
   }, "manual");
   state.rawPath = [];
-  if (state.traceOrientation === "parametric" && state.path.length >= 2) {
+  if (!manual && state.traceOrientation === "parametric" && state.path.length >= 2) {
     const segmentIndex = nearestParametricSegmentIndex(state.path, dataPoint);
     state.path.splice(segmentIndex + 1, 0, dataPoint);
   } else {
     state.path.push(dataPoint);
   }
   sortDataPoints();
+  state.selectedCalibrationKey = null;
   state.selectedPointId = dataPoint.pointId;
   state.hoveredPointId = dataPoint.pointId;
   state.pointHoverSource = "canvas";
   syncPointCountInput();
+  if (manual) canvas.focus({ preventScroll: true });
   updateUi();
   draw();
-  showToast(`已新增数据点；当前共 ${state.path.length} 点`);
+  if (!manual) showToast(`已新增数据点；当前共 ${state.path.length} 点`);
   commitHistory("新增数据点");
   return true;
 }
@@ -3873,11 +3921,12 @@ function clearAllDataPoints() {
   state.draggedPointId = null;
   updateUi();
   draw();
-  showToast(`已清空当前曲线的 ${removedCount} 个数据点；可重新自动追踪`);
+  showToast(manualPicking() ? "已清空手动数据点，可继续取点或撤销" : `已清空当前曲线的 ${removedCount} 个数据点；可重新自动追踪`);
   commitHistory("清空当前曲线数据点");
 }
 
 async function selectTraceTarget(point) {
+  if (manualPicking()) return false;
   if (!state.imageData || !state.plotRect || !pointInsidePlot(point)) {
     showToast("曲线种子需要位于已框选的绘图区内");
     return false;
@@ -4753,7 +4802,18 @@ function suggestPlotRect({ automatic = false } = {}) {
 }
 
 $("#auto-plot").addEventListener("click", () => suggestPlotRect());
-$("#pick-seed").addEventListener("click", () => setMode("seed"));
+$("#extraction-mode").addEventListener("change", () => {
+  // An empty curve can still have an armed seed/guide/Pen tool. Never let
+  // that tool consume the first manual click or an older scan install chips.
+  colorDiscoverySequence += 1;
+  state.colorSuggestions = [];
+  state.draftTraceCorridor = null;
+  setMode(null);
+  updateUi();
+  if (!manualPicking()) void scanColorSuggestions();
+  commitHistory("切换取点方式");
+});
+$("#pick-seed").addEventListener("click", () => { if (!manualPicking()) setMode("seed"); });
 $("#color-suggestion-list").addEventListener("click", (event) => {
   const button = event.target.closest("[data-color-suggestion]");
   if (!button || state.seedColor) return;
@@ -5060,7 +5120,7 @@ for (const selector of ["#noise-density", "#noise-window"]) {
 }
 
 $("#trace-point-count").addEventListener("change", (event) => {
-  if (state.computeBusy || state.traceStale) return;
+  if (manualPicking() || state.computeBusy || state.traceStale) return;
   const pointCount = normalizeTracePointCount(event.target.value);
   event.target.value = String(pointCount);
   if (state.path.length && state.path.length !== pointCount) {
@@ -5131,6 +5191,10 @@ $("#trace-curve").addEventListener("click", async () => {
   if (await traceCurrentCurve({ refreshHistory: false })) commitHistory("重新自动追踪");
 });
 $("#retry-trace").addEventListener("click", () => $("#trace-curve").click());
+$("#use-local-pen").addEventListener("click", () => {
+  $("#trace-corridor-mode").value = "local";
+  $("#trace-corridor-mode").dispatchEvent(new Event("change"));
+});
 $("#clear-curve").addEventListener("click", () => {
   clearActiveCurve({ keepTargetStyle: true });
   commitHistory("重置当前曲线");
@@ -5139,7 +5203,7 @@ $("#clear-curve").addEventListener("click", () => {
 $("#save-series").addEventListener("click", () => {
   if (state.computeBusy || state.traceStale) return;
   if (!state.path.length) {
-    if (!state.series.length) return;
+    if (manualPicking() || !state.series.length) return;
     clearActiveCurve();
     if (state.mode !== "seed") setMode("seed");
     showToast("已准备下一条曲线；请点击目标曲线取色");
@@ -5204,6 +5268,8 @@ $("#series-list").addEventListener("click", (event) => {
     state.editingSeriesId = id;
     $("#calibration-series-target").value = `series:${id}`;
     applyCalibrationSnapshot(curveCalibrationSnapshot(series));
+    $("#extraction-mode").value = series.parameters?.extractionMode === "manual" ? "manual" : "auto";
+    state.mode = null;
     state.path = createDataPath(series.path);
     state.reviewRegionIndex = 0;
     state.seedColor = series.seedColor;
@@ -5212,7 +5278,7 @@ $("#series-list").addEventListener("click", (event) => {
       : (series.seed ? [createGuideAnchor(series.seed)] : []);
     state.seed = state.anchors.find((anchor) => anchor.anchorId === series.seed?.anchorId)
       ?? state.anchors[0]
-      ?? state.path[0]
+      ?? (manualPicking() ? null : state.path[0])
       ?? null;
     state.rawPath = (series.rawPath ?? []).map((point) => ({ ...point }));
     state.traceStale = Boolean(series.traceStale);
@@ -5254,7 +5320,7 @@ $("#series-list").addEventListener("click", (event) => {
     $("#path-refinement").value = series.parameters?.refinementMode ?? "full";
     $("#trace-corridor-mode").value = series.parameters?.corridorMode ?? "local";
     $("#trace-corridor-width").value = String(series.parameters?.corridorWidth ?? 24);
-    $("#trace-point-count").value = String(state.path.length || normalizeTracePointCount(series.parameters?.pointCount));
+    if (!manualPicking()) $("#trace-point-count").value = String(state.path.length || normalizeTracePointCount(series.parameters?.pointCount));
     syncRangeOutputs();
     updateUi();
     draw();
@@ -5263,7 +5329,10 @@ $("#series-list").addEventListener("click", (event) => {
   }
 });
 
-$("#zoom-range").addEventListener("input", (event) => setZoom(event.target.value));
+$("#zoom-range").addEventListener("input", (event) => {
+  fitToWorkspace = false;
+  setZoom(event.target.value);
+});
 $("#zoom-fit").addEventListener("click", fitZoom);
 $("#undo-action").addEventListener("click", () => navigateHistory("undo"));
 $("#redo-action").addEventListener("click", () => navigateHistory("redo"));
@@ -5438,8 +5507,10 @@ $("#export-project").addEventListener("click", async () => {
   const qualityReport = curvesForExport().map((series) => ({
     id: series.id,
     label: series.label,
-    ...assessPathQuality(series.path, state.plotRect),
-    reviewRegions: findPathReviewRegions(series.path, state.plotRect),
+    ...(series.parameters?.extractionMode === "manual" ? { extractionMode: "manual", reviewRegions: [] } : {
+      ...assessPathQuality(series.path, state.plotRect),
+      reviewRegions: findPathReviewRegions(series.path, state.plotRect),
+    }),
   }));
   const project = {
     schemaVersion: 8,
@@ -5487,7 +5558,7 @@ $("#export-project").addEventListener("click", async () => {
       calibration: currentCalibrationSnapshot(),
       calibrationBeforeSeriesEdit: state.calibrationBeforeSeriesEdit,
     },
-    extractor: { name: "SciDigitizer", version: "0.20.0-preview.3.23", engine: "parametric-orientation-adaptive-bilingual-occlusion-pattern-gap-ensemble-risk-ranked-review-low-friction-import-responsive-worker-guided-color-centerline-multicurve-core" },
+    extractor: { name: "SciDigitizer", version: "0.21.0", engine: "parametric-orientation-adaptive-bilingual-occlusion-pattern-gap-ensemble-risk-ranked-review-low-friction-import-responsive-worker-guided-color-centerline-multicurve-core" },
   };
   const saved = await downloadBlob(`${JSON.stringify(project, null, 2)}\n`, "application/json", `${baseName()}-project.json`);
   if (saved) showToast("项目文件已保存，可恢复标定、参数和路径");

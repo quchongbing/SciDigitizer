@@ -1,10 +1,10 @@
-import { skeletonizeMask as skeletonize, buildMaskGraph as buildSkeletonGraph } from "./mask-geometry.js?v=0.20.0-preview.3.23";
+import { skeletonizeMask as skeletonize, buildMaskGraph as buildSkeletonGraph } from "./mask-geometry.js?v=0.21.0";
 import {
   clamp,
   compositedColorDistance,
   inclusionMaskAllows,
   normalizeRect,
-} from "./core.js?v=0.20.0-preview.3.23";
+} from "./core.js?v=0.21.0";
 
 const neighborOffsets = [
   [0, -1], [1, -1], [1, 0], [1, 1],
@@ -1431,6 +1431,161 @@ function insertExactGuides(path, anchors, { closed = false, imageOptions } = {})
     result.push(...insertions.map(({ guide }) => guide));
   }
   return result.map((point, index) => ({ ...point, parametricOrder: index }));
+}
+
+// Join ink only across a short, visibly overprinted transverse stroke. Keep
+// these cells distinct from observations; in particular, never close whitespace.
+function markOverprintedGaps({ mask, localWidth: w, localHeight: h, safeRect }, image, maxGap) {
+  const gapLimit = Math.min(12, maxGap);
+  const { rgba, width } = image;
+  for (let x = 0; x < w; x++) {
+    let previous = -Infinity;
+    for (let y = 0; y < h; y++) {
+      if (!mask[y * w + x]) continue;
+      const gap = y - previous - 1;
+      if (gap > 0 && gap <= gapLimit) {
+        const middle = previous + Math.ceil(gap / 2);
+        let covered = true;
+        for (let row = previous + 1; row < y && covered; row++) {
+          const i = ((row + safeRect.top) * width + x + safeRect.left) * 4;
+          covered = rgba[i + 3] >= 192 && Math.min(rgba[i], rgba[i + 1], rgba[i + 2]) < 210;
+          if (covered && row === middle) {
+            covered = [-1, 1].some(sign => {
+              const dx = sign * Math.max(4, gap), j = i + dx * 4;
+              return x + dx >= 0 && x + dx < w && rgba[j + 3] >= 192
+                && [0, 1, 2].every(k => Math.abs(rgba[i + k] - rgba[j + k]) <= 28);
+            });
+          }
+        }
+        if (covered) for (let row = previous + 1; row < y; row++) mask[row * w + x] = 2;
+      }
+      previous = y;
+    }
+  }
+}
+
+function profileTurnComponent(record, seed) {
+  const { localWidth: w, localHeight: h, mask } = record;
+  const component = floodComponent(record, seed);
+  if (component.length < 48 || component.length > mask.length * 0.24) return null;
+  let xmin = w, xmax = -1, ymin = h, ymax = -1;
+  const low = new Int32Array(w).fill(h), high = new Int32Array(w).fill(-1);
+  const count = new Int32Array(w), member = new Uint8Array(mask.length);
+  for (const index of component) {
+    const x = index % w, y = Math.floor(index / w);
+    xmin = Math.min(xmin, x); xmax = Math.max(xmax, x);
+    ymin = Math.min(ymin, y); ymax = Math.max(ymax, y);
+    low[x] = Math.min(low[x], y); high[x] = Math.max(high[x], y);
+    count[x]++;
+    member[index] = mask[index];
+  }
+  const spanY = ymax - ymin;
+  if (xmax - xmin < Math.max(36, w * 0.28) || spanY < Math.max(48, h * 0.3)) return null;
+  const ink = (x, y) => {
+    x = Math.round(x); y = Math.round(y);
+    return x >= 0 && x < w && y >= 0 && y < h ? member[y * w + x] : 0;
+  };
+  // Reject forks and loops: they have separated runs in the same column.
+  // At an antialiased occluder edge a neighbouring column can establish the
+  // same short gap, but a blank fork is never evidence of overprinting.
+  for (let x = xmin; x <= xmax; x++) {
+    if (high[x] - low[x] + 1 - count[x] <= 2) continue;
+    for (let y = low[x]; y <= high[x]; y++) {
+      if (!ink(x, y) && ![-1, 1].some(dx => [-1, 0, 1].some(dy => ink(x + dx, y + dy) === 2))) return null;
+    }
+  }
+  return { xmin, xmax, ymin, ymax, spanY, low, high, ink };
+}
+
+function incomingLimb(profile, sy, height) {
+  const { xmin, xmax, ymin, ymax, low, high, spanY, ink } = profile;
+  const entryY = sy === 1 ? ymin : ymax;
+  if ((sy === 1 ? ymin : height - 1 - ymax) > 10) return null;
+  // Measure the isolated incoming limb where it enters the plot frame.
+  const widths = [], centers = [];
+  for (let d = 1; d <= Math.min(20, spanY * 0.12); d++) {
+    const y = entryY + sy * d;
+    let first = Infinity, last = -1;
+    for (let x = xmin; x <= xmax; x++) {
+      if (ink(x, y)) { first = Math.min(first, x); last = x; }
+    }
+    if (last >= first) { widths.push(last - first + 1); centers.push((first + last) / 2); }
+  }
+  if (widths.length < 4) return null;
+  const stroke = widths.sort((a, b) => a - b)[widths.length >> 1];
+  if (stroke > 16 || Math.max(...centers) - Math.min(...centers) > stroke + 2) return null;
+  const sx = centers[0] - xmin < xmax - centers[0] ? 1 : -1;
+  const startX = sx === 1 ? xmin : xmax, endX = sx === 1 ? xmax : xmin;
+  if (Math.abs(centers[0] - startX) > stroke + 2 || high[endX] - low[endX] > 2 * stroke + 2) return null;
+  const turnY = sy === 1 ? ymax : ymin;
+  if (Math.abs(turnY - (high[endX] + low[endX]) / 2) < Math.max(24, spanY * 0.2)) return null;
+  return { entryY, startX, endX, sx, sy, stroke };
+}
+
+function turnCenterline(profile, limb, rect) {
+  const { ink, low, high } = profile;
+  const { entryY, startX, endX, sx, sy, stroke } = limb;
+  const outline = [{ x: startX, y: entryY }];
+  // A single turn should not require a path many times longer than the ROI.
+  // Abandon noisy silhouettes before allocating unbounded geometry.
+  const budget = 5 * (rect.width + rect.height);
+  for (let x = startX; ; x += sx) {
+    const y = sy === 1 ? high[x] : low[x], a = outline.at(-1);
+    const steps = Math.ceil(Math.hypot(x - a.x, y - a.y));
+    if (outline.length + steps > budget) return null;
+    for (let k = 1; k <= steps; k++) outline.push({ x: a.x + (x - a.x) * k / steps, y: a.y + (y - a.y) * k / steps });
+    if (x === endX) break;
+  }
+  const path = [], window = Math.max(3, Math.round(stroke));
+  for (let i = 0; i < outline.length; i++) {
+    const p = outline[i], a = outline[Math.max(0, i - window)], b = outline[Math.min(outline.length - 1, i + window)];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!len) return null;
+    const nx = sx * sy * (b.y - a.y) / len, ny = -sx * sy * (b.x - a.x) / len;
+    const sample = offset => ink(p.x + nx * offset, p.y + ny * offset);
+    // Column edges can be a pixel off the contour. Find the supported normal
+    // cross-section; if two limbs fuse, only the outside edge locates this arm.
+    let near = -1.5;
+    while (near <= 2 && !sample(near)) near += 0.5;
+    if (near > 2) return null;
+    let far = near;
+    while (far - near < stroke * 1.6 + 2 && sample(far + 0.5)) far += 0.5;
+    const fused = far - near > stroke * 1.55 + 1;
+    const offset = fused ? near + (stroke - 1) / 2 : (far + near) / 2;
+    const observed = !fused && sample(offset) === 1;
+    path.push({
+      x: p.x + nx * offset + rect.left, y: p.y + ny * offset + rect.top,
+      observed, imageObserved: observed, confidence: observed ? 0.92 : 0.4, thickness: stroke,
+      ...(!observed && { occlusionInferred: true, inferenceMethod: "stroke-outline", inferenceUncertainty: Math.max(1, stroke / 2) }),
+    });
+  }
+  return sx < 0 ? path.reverse() : path;
+}
+
+// For a clipped, almost vertical limb turning into a broad horizontal tail,
+// neither one Y per column nor one X per row describes the whole stroke.
+// Its outside outline still runs continuously around the turn. Walk that
+// outline by arc length and measure inward along its normal, not along Y.
+export function traceSteepTurn(options) {
+  const { anchors, maxGap = 24, target } = options;
+  if (!anchors?.length || options.inclusionMask?.data || options.exclusions?.length || options.avoidPaths?.length
+    || options.strictGuideCorridor || !["auto", "line"].includes(options.targetStyle ?? "line")
+    || Math.max(target.r, target.g, target.b) - Math.min(target.r, target.g, target.b) <= 45) return null;
+  const record = buildTargetMask({ ...options, exclusions: [] });
+  const seed = nearestMaskIndex(record, anchors, 4);
+  if (seed < 0) return null;
+  markOverprintedGaps(record, options, maxGap);
+  const profile = profileTurnComponent(record, seed);
+  if (!profile) return null;
+  for (const sy of [1, -1]) {
+    const limb = incomingLimb(profile, sy, record.localHeight);
+    if (!limb) continue;
+    const path = turnCenterline(profile, limb, record.safeRect);
+    if (!path || anchors.some(a => nearestSegmentProjection(path, a, false).distance > Math.max(3, limb.stroke))) continue;
+    const guided = insertExactGuides(path, anchors, { imageOptions: options });
+    return guided.map((p, i) => ({ ...p, traceOrientation: "parametric", parametricOrder: i, closedPath: false }));
+  }
+  return null;
 }
 
 /**

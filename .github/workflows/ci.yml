@@ -13,6 +13,32 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  desktop:
+    uses: ./.github/workflows/desktop.yml
+
+  pdf-experiment:
+    name: PDF experiment (generated fixtures)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: experiments/pdf-vector
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: experiments/pdf-vector/package-lock.json
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm test
+      - name: Test the generated PDF in Chrome
+        run: |
+          google-chrome --version
+          npm run test:browser -- --generated
+
   test:
     name: Node.js 22
     runs-on: ubuntu-24.04

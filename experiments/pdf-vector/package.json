@@ -1,0 +1,12 @@
+{
+  "name": "scidigitizer-pdf-vector-prototype",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22.13.0" },
+  "scripts": {
+    "test": "node --test geometry.test.mjs generated.test.mjs project.test.mjs file-import.test.mjs",
+    "test:fig3": "node verify-fig3.mjs",
+    "test:browser": "node browser-smoke.mjs"
+  },
+  "dependencies": { "pdfjs-dist": "6.5.438" }
+}

@@ -1,4 +1,4 @@
-import { skeletonizeMask, buildMaskGraph } from "./mask-geometry.js?v=0.20.0-preview.3.23";
+import { skeletonizeMask, buildMaskGraph } from "./mask-geometry.js?v=0.21.0";
 
 export function clamp(value, minimum, maximum) {
   return Math.max(minimum, Math.min(maximum, value));
@@ -1936,6 +1936,179 @@ export function traceCurve({
   return [...left, safeSeed, ...right];
 }
 
+/** Continue a truncated solid-line tail through a connected painted tube.
+ * Pen is explicit spatial evidence, not target-colour evidence. Missing ink
+ * stays inferred; manual guides are never replaced. Do not continue
+ * beyond the painted tail, a disconnected stroke, a wide 2D blob, or
+ * patterned/scatter data whose endpoints cannot be inferred this way.
+ */
+export function completePaintedTraceTails({
+  path, rgba, width, height, rect, target, threshold = 42, exclusions = [],
+  inclusionMask, targetStyle = "line", maxJump = 14, maxGap = 24,
+}) {
+  if (!path?.length || !inclusionMask?.data || !["auto", "line", "noisy"].includes(targetStyle)) return path;
+  const painted = { ...inclusionMask, allowed: inclusionMask.data };
+  const runsAt = (x) => inclusionRunsAt(painted, width, x, Math.ceil(rect.top), Math.floor(rect.bottom));
+  const guides = path.filter(point => point.anchor || point.userGuided);
+  const seed = guides[0];
+  const seedRun = seed ? runsAt(Math.round(seed.x)).find(run => seed.y >= run.start && seed.y <= run.end) : null;
+  const seedOffset = seedRun ? seed.y - seedRun.center : 0;
+  // A partial repair can start just beyond the final visible pixel. Connect
+  // only a nearby end aperture aligned with the observed tangent. The local
+  // mask remains authoritative: this cannot enter through a side or erasure.
+  const localEntry = (support, direction) => {
+    if (inclusionMask.mode !== "local") return null;
+    const endpoint = support.at(-1);
+    // An observed endpoint can sit at the very edge of a round cap. Starting
+    // the join a few pixels earlier avoids a sideways jump across its wall.
+    // Any replaced ink becomes estimated geometry, never a moved observation.
+    for (let trim = 0; trim < Math.min(13, support.length); trim++) {
+      if (trim && (support.at(-trim).anchor || support.at(-trim).userGuided)) break;
+      const end = support.at(-1 - trim);
+      if (Math.abs(end.x - endpoint.x) > 12) break;
+      const reference = [...support.slice(0, support.length - trim).slice(-32)].reverse().find(point => point.observed
+        && Math.abs(point.x - end.x) >= 6);
+      if (!reference) continue;
+      const dx = end.x - reference.x, dy = end.y - reference.y;
+      const length = Math.hypot(dx, dy);
+      const gates = (inclusionMask.gates ?? []).filter(gate => (
+        -(dx * gate.nx + dy * gate.ny) / length >= 0.85
+        && gate.nx * (end.x - gate.x) + gate.ny * (end.y - gate.y) >= -gate.halfWidth
+        && Math.hypot(end.x - gate.x, end.y - gate.y) <= gate.halfWidth * 2 + 12
+      ));
+      if (!gates.length) continue;
+      const slope = dy / dx;
+      for (let distance = 1; distance <= Math.min(12, maxGap); distance++) {
+        const x = Math.round(end.x) + direction * distance;
+        if (x < rect.left || x > rect.right) break;
+        const runs = runsAt(x);
+        if (runs.length !== 1 || runs[0].end - runs[0].start > 80) continue;
+        const run = runs[0], prediction = end.y + (x - end.x) * slope;
+        const y = clamp(prediction, run.start, run.end);
+        if (Math.hypot(x - end.x, y - end.y) > 12) continue;
+        const entry = { x, y };
+        if (inclusionPathViolation([end, entry], {
+          inclusionMask, width, height, rect, maximumCorrection: 0,
+        })) continue;
+        return { run, entry, trim, start: end };
+      }
+    }
+    return null;
+  };
+  const complete = (support, direction) => {
+    const tail = [];
+    let trim = 0;
+    let previous = support.at(-1);
+    let run = runsAt(Math.round(previous.x)).find(candidate => previous.y >= candidate.start - 0.5 && previous.y <= candidate.end + 0.5);
+    // Require some real curve support, not just a lone clicked pixel or guide.
+    if (support.slice(-32).filter(point => point.observed && !point.anchor).length < 6) return { tail, trim };
+    if (!run) {
+      const connection = localEntry(support, direction);
+      if (!connection) return { tail, trim };
+      const start = connection.start, span = Math.abs(connection.entry.x - Math.round(start.x));
+      trim = connection.trim;
+      for (let step = 1; step <= span; step++) {
+        tail.push({
+          x: Math.round(start.x) + direction * step,
+          y: start.y + (connection.entry.y - start.y) * step / span,
+          observed: false, confidence: 0.2, candidateCount: 0, thickness: 0,
+          penInferred: true, occlusionInferred: true, origin: "pen-estimate",
+          inferenceMethod: "painted-corridor", inferenceModel: "local-entry",
+          inferenceUncertainty: Math.max(1, (connection.run.end - connection.run.start) / 2),
+        });
+      }
+      previous = tail.at(-1);
+      run = connection.run;
+    }
+    const endpointOffset = previous.y - run.center;
+    const initialOffset = guides.length === 1 && Math.abs(endpointOffset - seedOffset) > Math.max(4, (run.end - run.start) * 0.225)
+      ? seedOffset : endpointOffset;
+    const limit = direction > 0 ? Math.floor(rect.right) : Math.ceil(rect.left);
+    for (let x = Math.round(previous.x) + direction; direction > 0 ? x <= limit : x >= limit; x += direction) {
+      // One connected narrow run is a tube. At a split or a near-vertical
+      // section the scan-line model has no unambiguous continuation; defer to
+      // the existing guided 2D tracer rather than invent a branch.
+      const connected = runsAt(x).filter(candidate => candidate.start <= run.end + 1 && candidate.end >= run.start - 1);
+      if (connected.length !== 1) break;
+      const nextRun = connected[0];
+      if (nextRun.end - nextRun.start > 80) break;
+      const halfWidth = (nextRun.end - nextRun.start) / 2;
+      // Fade the observed stroke's offset from the brush centre over a short
+      // distance, instead of extrapolating a raster tangent out of the tube.
+      const offset = initialOffset * Math.max(0, 1 - (tail.length + 1) / 12);
+      const predictedY = clamp(nextRun.center + offset, nextRun.start, nextRun.end);
+      const candidates = clusterColumnCandidates(rgba, width, x, rect.top, rect.bottom,
+        target, threshold, exclusions, inclusionMask)
+        .filter(candidate => candidate.y >= nextRun.start && candidate.y <= nextRun.end
+          && candidate.thickness <= 9
+          && Math.abs(candidate.y - predictedY) <= Math.max(2, halfWidth * 0.65)
+          && Math.abs(candidate.y - previous.y) <= maxJump)
+        .sort((a, b) => Math.abs(a.y - predictedY) - Math.abs(b.y - predictedY) || a.distance - b.distance);
+      let point;
+      if (candidates.length) {
+        point = { ...candidateToPoint(candidates[0], x, threshold, candidates.length, targetStyle), penContinuation: true };
+        attachCandidateAmbiguity(point, candidates, candidates[0], Math.max(8, maxJump * 2.5));
+      } else {
+        point = {
+          x, y: predictedY, observed: false, confidence: 0.2,
+          candidateCount: 0, thickness: 0, penInferred: true,
+          occlusionInferred: true, origin: "pen-estimate",
+          inferenceMethod: "painted-corridor", inferenceModel: "brush-centre",
+          // Brush width limits the spatial estimate, but cannot establish the
+          // true subpixel location of a completely hidden curve.
+          inferenceUncertainty: Math.max(1, halfWidth),
+          unsupportedDistance: (previous.unsupportedDistance ?? 0) + 1,
+        };
+      }
+      // Check actual painted cells, not the local-mode entrance/exit allowance.
+      // This also forbids crossing an eraser cut or an unpainted diagonal gap.
+      if (inclusionPathViolation([previous, point], {
+        inclusionMask: painted, width, height, rect, maximumCorrection: 0,
+      })) break;
+      tail.push(point);
+      previous = point;
+      run = nextRun;
+    }
+    // Round caps commonly extend a few pixels beyond a healthy observed
+    // endpoint. Those are not a long occlusion and must not create estimates
+    // on an otherwise completely observed curve.
+    return tail.filter(point => !point.observed).length >= Math.max(8, maxGap + 1)
+      ? { tail, trim } : { tail: [], trim: 0 };
+  };
+  const left = complete([...path].reverse(), -1);
+  const right = complete(path, 1);
+  if (!left.tail.length && !right.tail.length) return path;
+  const retained = path.slice(left.trim, path.length - right.trim);
+  // A surviving same-colour branch can occupy a wide brush's edge while the
+  // intended curve is hidden near its centre. Only in this long-gap assisted
+  // case reconsider remote non-guide points. Preserve matching central ink;
+  // otherwise explicitly estimate the painted trajectory, not that other ink.
+  // Multiple user guides already define the hidden route and its bends; do
+  // not substitute a global brush-centre model for that stronger evidence.
+  if (guides.length !== 1) return [...left.tail.reverse(), ...retained, ...right.tail];
+  const corrected = retained.map(point => {
+    if (point.anchor || point.userGuided) return point;
+    const x = Math.round(point.x), runs = runsAt(x);
+    if (runs.length !== 1 || runs[0].end - runs[0].start > 80) return point;
+    const run = runs[0], halfWidth = (run.end - run.start) / 2;
+    const prediction = clamp(run.center + seedOffset, run.start, run.end);
+    const tolerance = Math.max(4, halfWidth * 0.45);
+    if (Math.abs(point.y - prediction) <= tolerance) return point;
+    const candidates = clusterColumnCandidates(rgba, width, x, rect.top, rect.bottom,
+      target, threshold, exclusions, inclusionMask)
+      .filter(candidate => candidate.thickness <= 9 && Math.abs(candidate.y - prediction) <= tolerance)
+      .sort((a, b) => Math.abs(a.y - prediction) - Math.abs(b.y - prediction));
+    if (candidates.length) return { ...candidateToPoint(candidates[0], x, threshold, candidates.length, targetStyle), penContinuation: true };
+    return {
+      x: point.x, y: prediction, observed: false, confidence: 0.2,
+      candidateCount: 0, thickness: 0, penInferred: true, occlusionInferred: true,
+      origin: "pen-estimate", inferenceMethod: "painted-corridor", inferenceModel: "brush-centre",
+      inferenceUncertainty: Math.max(1, halfWidth),
+    };
+  });
+  return [...left.tail.reverse(), ...corrected, ...right.tail];
+}
+
 function fillPathGaps(points) {
   if (points.length < 2) return points;
   const sorted = [...points].sort((a, b) => a.x - b.x);
@@ -3197,6 +3370,9 @@ function scoreGapModel(model, support, {
 export function fitInferredPathGaps(path, {
   rect = null,
   minimumSupport = 4,
+  inclusionMask = null,
+  width = null,
+  height = null,
 } = {}) {
   if (!Array.isArray(path) || path.length < 3) return (path ?? []).map((point) => ({ ...point }));
   const refined = path.map((point) => ({ ...point }));
@@ -3315,6 +3491,17 @@ export function fitInferredPathGaps(path, {
       blend *= allowedDeviation / (maximumCurveDeviation * blend);
     }
     if (blend < 0.12) continue;
+
+    // A fit is optional; a painted/erased boundary is not. If smoothing would
+    // leave the valid underlying route, retain that route instead of making
+    // the final Pen validator reject the entire extraction.
+    if (inclusionMask?.data && Number.isFinite(width) && rect) {
+      const proposed = [leftBoundary, ...predictions.map(prediction => ({
+        ...refined[prediction.cursor],
+        y: clamp(prediction.linearY + (prediction.ensembleY - prediction.linearY) * blend, rect.top, rect.bottom),
+      })), rightBoundary];
+      if (inclusionPathViolation(proposed, { inclusionMask, width, height, rect })) continue;
+    }
 
     for (const prediction of predictions) {
       const point = refined[prediction.cursor];
@@ -4471,21 +4658,28 @@ export function discoverColoredSeries({
 function darkestBandPresence(rgba, width, height, axis, coordinate, threshold, tolerance = 2) {
   const length = axis === "row" ? width : height;
   const crossLength = axis === "row" ? height : width;
-  const prefix = new Int32Array(length + 1);
+  const all = new Int32Array(length + 1);
+  const neutral = new Int32Array(length + 1);
   for (let along = 0; along < length; along += 1) {
-    let present = 0;
-    for (let offset = -tolerance; offset <= tolerance && !present; offset += 1) {
+    let present = 0, neutralInk = 0;
+    for (let offset = -tolerance; offset <= tolerance && !neutralInk; offset += 1) {
       const cross = coordinate + offset;
       if (cross < 0 || cross >= crossLength) continue;
       const x = axis === "row" ? along : cross;
       const y = axis === "row" ? cross : along;
       const index = (y * width + x) * 4;
       const luminance = 0.2126 * rgba[index] + 0.7152 * rgba[index + 1] + 0.0722 * rgba[index + 2];
-      present = rgba[index + 3] >= 32 && luminance <= threshold ? 1 : 0;
+      if (rgba[index + 3] >= 32 && luminance <= threshold) {
+        present = 1;
+        const chroma = Math.max(rgba[index], rgba[index + 1], rgba[index + 2])
+          - Math.min(rgba[index], rgba[index + 1], rgba[index + 2]);
+        if (chroma <= 45) neutralInk = 1;
+      }
     }
-    prefix[along + 1] = prefix[along] + present;
+    all[along + 1] = all[along] + present;
+    neutral[along + 1] = neutral[along] + neutralInk;
   }
-  return prefix;
+  return { all, neutral };
 }
 
 function strongestSeparatedPeaks(scores, count = 22, separation = 4) {
@@ -4617,9 +4811,39 @@ export function detectPlotRects(rgba, width, height, { darkThreshold = 135, maxR
     darkestBandPresence(rgba, width, height, "column", x, darkThreshold),
   ]));
 
+  // A bold zero/reference line can span the entire plot. A narrow coloured
+  // stroke continuing on both sides is evidence against using it as a panel
+  // boundary. Cache witnesses per row, independent of candidate rectangles.
+  const crossingColumns = new Map();
+  function strokeCrossesRow(row, left, right) {
+    if (!crossingColumns.has(row)) {
+      const xs = [];
+      const step = clamp(Math.round(height * 0.006), 6, 12);
+      if (row >= 2 * step && row + 2 * step < height) {
+        for (let x = 2; x < width - 2; x++) {
+          const offsets = [-2, -1, 1, 2].map(n => ((row + n * step) * width + x) * 4);
+          const [i] = offsets;
+          if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) - Math.min(rgba[i], rgba[i + 1], rgba[i + 2]) < 65) continue;
+          if (offsets.every(j => rgba[j + 3] >= 192 && [0, 1, 2].every(k => Math.abs(rgba[j + k] - rgba[i + k]) <= 24))) xs.push(x);
+        }
+      }
+      // A shaded background is not a narrow crossing stroke.
+      const witnesses = [];
+      for (let i = 0; i < xs.length;) {
+        let j = i + 1;
+        while (j < xs.length && xs[j] === xs[j - 1] + 1) j++;
+        if (j - i <= 16) witnesses.push(xs[(i + j - 1) >> 1]);
+        i = j;
+      }
+      crossingColumns.set(row, witnesses);
+    }
+    return crossingColumns.get(row).some(x => x > left + 4 && x < right - 4);
+  }
+
   const proposals = [];
   const minimumWidth = Math.max(40, width * 0.15);
   const minimumHeight = Math.max(40, height * 0.12);
+  const neutralCoverage = (band, start, end) => (band.neutral[end + 1] - band.neutral[start]) / (end - start + 1);
 
   for (let topIndex = 0; topIndex < rowCandidates.length; topIndex += 1) {
     const top = rowCandidates[topIndex];
@@ -4633,27 +4857,35 @@ export function detectPlotRects(rgba, width, height, { darkThreshold = 135, maxR
           if (right - left < minimumWidth) continue;
           const horizontalLength = right - left + 1;
           const verticalLength = bottom - top + 1;
-          const topPrefix = rowPrefixes.get(top);
-          const bottomPrefix = rowPrefixes.get(bottom);
-          const leftPrefix = columnPrefixes.get(left);
-          const rightPrefix = columnPrefixes.get(right);
+          const topPrefix = rowPrefixes.get(top).all;
+          const bottomPrefix = rowPrefixes.get(bottom).all;
+          const leftPrefix = columnPrefixes.get(left).all;
+          const rightPrefix = columnPrefixes.get(right).all;
           const topCoverage = (topPrefix[right + 1] - topPrefix[left]) / horizontalLength;
           const bottomCoverage = (bottomPrefix[right + 1] - bottomPrefix[left]) / horizontalLength;
           const leftCoverage = (leftPrefix[bottom + 1] - leftPrefix[top]) / verticalLength;
           const rightCoverage = (rightPrefix[bottom + 1] - rightPrefix[top]) / verticalLength;
           const weakestEdge = Math.min(topCoverage, bottomCoverage, leftCoverage, rightCoverage);
           const meanCoverage = (topCoverage + bottomCoverage + leftCoverage + rightCoverage) / 4;
+          if (weakestEdge < 0.28 || meanCoverage < 0.42) continue;
+          const neutralFrame = neutralCoverage(rowPrefixes.get(top), left, right) > 0.85
+            && neutralCoverage(rowPrefixes.get(bottom), left, right) > 0.85
+            && neutralCoverage(columnPrefixes.get(left), top, bottom) > 0.85
+            && neutralCoverage(columnPrefixes.get(right), top, bottom) > 0.85;
+          const dividerInk = neutralFrame ? "neutral" : "all";
           const areaFraction = (horizontalLength * verticalLength) / (width * height);
           let internalDividers = 0;
           for (const internalY of rowCandidates) {
             if (internalY <= top + 4 || internalY >= bottom - 4) continue;
-            const prefix = rowPrefixes.get(internalY);
+            // A saturated data stroke inside a black frame is not a panel
+            // divider. The outer-edge scores still accept coloured frames.
+            const prefix = rowPrefixes.get(internalY)[dividerInk];
             const coverage = (prefix[right + 1] - prefix[left]) / horizontalLength;
-            if (coverage >= 0.92) internalDividers += 1;
+            if (coverage >= 0.92 && !(neutralFrame && strokeCrossesRow(internalY, left, right))) internalDividers += 1;
           }
           for (const internalX of columnCandidates) {
             if (internalX <= left + 4 || internalX >= right - 4) continue;
-            const prefix = columnPrefixes.get(internalX);
+            const prefix = columnPrefixes.get(internalX)[dividerInk];
             const coverage = (prefix[bottom + 1] - prefix[top]) / verticalLength;
             if (coverage >= 0.92) internalDividers += 1;
           }
@@ -4674,7 +4906,6 @@ export function detectPlotRects(rgba, width, height, { darkThreshold = 135, maxR
             + Math.sqrt(areaFraction) * 0.04
             - structurePenalty
             - imageBorderPenalty;
-          if (weakestEdge < 0.28 || meanCoverage < 0.42) continue;
           const topStroke = frameStrokeExtent(rgba, width, height, {
             axis: "row", coordinate: top, start: left, end: right, darkThreshold,
           });
@@ -4960,11 +5191,15 @@ export function suggestInterferenceMasks({
 export function pathToData(path, xCalibration, yCalibration) {
   if (!validateCalibration(xCalibration) || !validateCalibration(yCalibration)) return [];
   return path.map((point) => {
-    const xUncertainty = calibrationUncertaintyAtPixel(point.x, xCalibration);
+    // A brush-centre estimate in a transposed scan is uncertain in X, not Y.
+    // Keep the established uncertainty convention for every other point.
+    const verticalPenEstimate = point.penInferred && point.traceOrientation === "vertical";
+    const xUncertainty = calibrationUncertaintyAtPixel(point.x, xCalibration,
+      verticalPenEstimate ? point.inferenceUncertainty ?? 0 : 0);
     const yUncertainty = calibrationUncertaintyAtPixel(
       point.y,
       yCalibration,
-      point.inferenceUncertainty ?? 0,
+      verticalPenEstimate ? 0 : point.inferenceUncertainty ?? 0,
     );
     return {
       ...point,
@@ -5013,6 +5248,10 @@ function interpolateOrderedPathPoint(left, right, fraction, parametricOrder) {
   point.anchor = false;
   point.userGuided = false;
   if (left.automaticGuidance || right.automaticGuidance) point.automaticGuidance = true;
+  if (left.penInferred || right.penInferred) {
+    point.penInferred = true;
+    point.origin = "pen-estimate";
+  }
   const occlusionInferred = Boolean(left.occlusionInferred || right.occlusionInferred);
   const patternInferred = Boolean(left.patternInferred || right.patternInferred);
   if (occlusionInferred || patternInferred) {
@@ -5264,6 +5503,10 @@ function interpolatePixelPath(sortedPath, sampleXs) {
       thickness: (left.thickness ?? 0) + localFraction * ((right.thickness ?? 0) - (left.thickness ?? 0)),
     };
     if (left.automaticGuidance || right.automaticGuidance) sampledPoint.automaticGuidance = true;
+    if (left.penInferred || right.penInferred) {
+      sampledPoint.penInferred = true;
+      sampledPoint.origin = "pen-estimate";
+    }
     const ambiguitySource = localFraction <= 0.5 ? left : right;
     if (Array.isArray(ambiguitySource.ambiguityAlternatives)) {
       sampledPoint.ambiguityAlternatives = [...ambiguitySource.ambiguityAlternatives];

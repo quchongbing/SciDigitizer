@@ -201,7 +201,7 @@ try {
       return false;
     }
   }, "private Chrome debugging endpoint");
-  await runMode("HTTP / worker", `${origin}/`, origin, debuggingPort);
+  await runMode("HTTP / worker", `${origin}/?workspace=image`, origin, debuggingPort);
   await runMode("file / synchronous", pathToFileURL(join(root, "index.html")).href, origin, debuggingPort);
   console.log("\nBoth browser smoke modes passed.");
 } catch (error) {

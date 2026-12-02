@@ -1,6 +1,7 @@
 import {
   discoverColoredSeries,
   compositedColorDistance,
+  completePaintedTraceTails,
   extractMarkerCenters,
   fitInferredPathGaps,
   inferLineStyle,
@@ -8,10 +9,10 @@ import {
   preferOrdinaryTraceFallback,
   refinePathCenterline,
   traceCurveThroughAnchors,
-} from "./core.js?v=0.20.0-preview.3.23";
+} from "./core.js?v=0.21.0";
 
-import { traceParametricCurve } from "./parametric-trace.js?v=0.20.0-preview.3.23";
-import { prepareTraceOutput } from "./trace-output.js?v=0.20.0-preview.3.23";
+import { traceParametricCurve, traceSteepTurn } from "./parametric-trace.js?v=0.21.0";
+import { prepareTraceOutput } from "./trace-output.js?v=0.21.0";
 
 function requireImage(image) {
   if (
@@ -120,7 +121,13 @@ function traceLineInFrame(image, payload) {
   if (refinementMode !== "off") {
     path = refinePathCenterline({ ...options, path, iterations: 2 });
   }
-  if (refinementMode === "full") path = fitInferredPathGaps(path, { rect: options.rect });
+  if (refinementMode === "full") path = fitInferredPathGaps(path, {
+    rect: options.rect, inclusionMask: options.inclusionMask, width: image.width, height: image.height,
+  });
+  // A painted solid-line tube may continue far beyond the last visible target
+  // pixel. Continue through that tube or its short permitted local entrance,
+  // labelling missing ink as estimated. No endpoint inference without a Pen.
+  path = completePaintedTraceTails({ ...options, path, height: image.height, targetStyle });
   // Scan columns remain integral, but user guide coordinates do not. Restore
   // only an actually retained anchor, never manufacture a missing branch.
   path = path.map((point) => {
@@ -186,7 +193,8 @@ function transposeInclusionMask(mask, width, height) {
     }
     columns[y] = rowPainted ? 1 : 0;
   }
-  return { data, columns, allowed, erased, mode: mask.mode };
+  return { data, columns, allowed, erased, mode: mask.mode,
+    gates: (mask.gates ?? []).map(gate => ({ ...gate, x: gate.y, y: gate.x, nx: gate.ny, ny: gate.nx })) };
 }
 
 function transposeTracePayload(payload, width, height) {
@@ -385,12 +393,14 @@ function traceLine(image, payload) {
   delete tracePayload.orientationMode;
   let penFailure = null;
   const validateCandidate = (result) => {
-    if (!tracePayload.inclusionMask?.data || !result.path?.length) return result;
+    if (!result.path?.length) return result;
+    if (!tracePayload.inclusionMask?.data && result.path.length > 1) return result;
     try {
       const prepared = prepareTraceOutput(result.path, {
         inclusionMask: tracePayload.inclusionMask, width: image.width, height: image.height,
         rect: tracePayload.rect, orientation: result.orientation ?? "horizontal",
         guides: tracePayload.anchors,
+        requireCurveSegment: true,
       });
       return { ...result, path: prepared.rawPath };
     } catch (error) {
@@ -428,6 +438,19 @@ function traceLine(image, payload) {
   const horizontalConnectsGuides = mixedDirectionHint
     && scanLineConnectsGuides(horizontalResult, tracePayload.anchors, tracePayload.maxJump);
   const hasPen = Boolean(tracePayload.inclusionMask?.data);
+  // A long run at a scan endpoint is not necessarily a thick stroke: an
+  // edge-on limb can occupy hundreds of rows in a single image column.
+  const thickEndpoint = p => p.thickness >= Math.max(20, tracePayload.rect.height * 0.045);
+  if (horizontalResult.path.slice(0, 12).some(thickEndpoint) || horizontalResult.path.slice(-12).some(thickEndpoint)) {
+    const turn = traceSteepTurn({ ...image, ...tracePayload, targetStyle: horizontalResult.targetStyle });
+    // Do not buy vertical coverage by losing an already traced horizontal
+    // tail (e.g. if a genuine gap split the selected component).
+    const firstX = horizontalResult.path[0]?.x, lastX = horizontalResult.path.at(-1)?.x;
+    if (turn && turn[0].x <= firstX + 6 && turn.at(-1).x >= lastX - 6
+      && pathArcLength(turn) > pathArcLength(horizontalResult.path) * 1.15) {
+      return { ...horizontalResult, path: turn, orientation: "parametric" };
+    }
+  }
   // A healthy ordinary curve returns immediately. The transposed fallback is
   // only evaluated when the x-column model fails or the user supplies a Pen,
   // keeping ordinary one-click tracing fast and byte-for-byte equivalent.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/neutralinojs/neutralinojs/main/schemas/neutralino.config.schema.json",
   "applicationId": "org.chongbingqu.scidigitizer",
-  "version": "0.20.0",
+  "version": "0.21.0",
   "applicationName": "SciDigitizer",
   "author": "Chongbing Qu (瞿崇兵)",
   "description": "Local-first scientific curve digitizer",
@@ -13,6 +13,8 @@
   "enableServer": true,
   "enableNativeAPI": true,
   "tokenSecurity": "one-time",
+  "dataLocation": "system",
+  "storageLocation": "system",
   "logging": {
     "enabled": false,
     "writeToLogFile": false
@@ -44,6 +46,8 @@
     "binaryName": "scidigitizer",
     "resourcesPath": "/build/desktop-web/",
     "distributionPath": "/dist-desktop/",
-    "binaryVersion": "6.9.0"
+    "binaryVersion": "6.9.0",
+    "clientLibrary": "/build/desktop-web/neutralino.js",
+    "clientVersion": "6.9.0"
   }
 }

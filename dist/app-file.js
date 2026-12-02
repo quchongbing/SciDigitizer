@@ -2047,6 +2047,179 @@ function traceCurve({
   return [...left, safeSeed, ...right];
 }
 
+/** Continue a truncated solid-line tail through a connected painted tube.
+ * Pen is explicit spatial evidence, not target-colour evidence. Missing ink
+ * stays inferred; manual guides are never replaced. Do not continue
+ * beyond the painted tail, a disconnected stroke, a wide 2D blob, or
+ * patterned/scatter data whose endpoints cannot be inferred this way.
+ */
+function completePaintedTraceTails({
+  path, rgba, width, height, rect, target, threshold = 42, exclusions = [],
+  inclusionMask, targetStyle = "line", maxJump = 14, maxGap = 24,
+}) {
+  if (!path?.length || !inclusionMask?.data || !["auto", "line", "noisy"].includes(targetStyle)) return path;
+  const painted = { ...inclusionMask, allowed: inclusionMask.data };
+  const runsAt = (x) => inclusionRunsAt(painted, width, x, Math.ceil(rect.top), Math.floor(rect.bottom));
+  const guides = path.filter(point => point.anchor || point.userGuided);
+  const seed = guides[0];
+  const seedRun = seed ? runsAt(Math.round(seed.x)).find(run => seed.y >= run.start && seed.y <= run.end) : null;
+  const seedOffset = seedRun ? seed.y - seedRun.center : 0;
+  // A partial repair can start just beyond the final visible pixel. Connect
+  // only a nearby end aperture aligned with the observed tangent. The local
+  // mask remains authoritative: this cannot enter through a side or erasure.
+  const localEntry = (support, direction) => {
+    if (inclusionMask.mode !== "local") return null;
+    const endpoint = support.at(-1);
+    // An observed endpoint can sit at the very edge of a round cap. Starting
+    // the join a few pixels earlier avoids a sideways jump across its wall.
+    // Any replaced ink becomes estimated geometry, never a moved observation.
+    for (let trim = 0; trim < Math.min(13, support.length); trim++) {
+      if (trim && (support.at(-trim).anchor || support.at(-trim).userGuided)) break;
+      const end = support.at(-1 - trim);
+      if (Math.abs(end.x - endpoint.x) > 12) break;
+      const reference = [...support.slice(0, support.length - trim).slice(-32)].reverse().find(point => point.observed
+        && Math.abs(point.x - end.x) >= 6);
+      if (!reference) continue;
+      const dx = end.x - reference.x, dy = end.y - reference.y;
+      const length = Math.hypot(dx, dy);
+      const gates = (inclusionMask.gates ?? []).filter(gate => (
+        -(dx * gate.nx + dy * gate.ny) / length >= 0.85
+        && gate.nx * (end.x - gate.x) + gate.ny * (end.y - gate.y) >= -gate.halfWidth
+        && Math.hypot(end.x - gate.x, end.y - gate.y) <= gate.halfWidth * 2 + 12
+      ));
+      if (!gates.length) continue;
+      const slope = dy / dx;
+      for (let distance = 1; distance <= Math.min(12, maxGap); distance++) {
+        const x = Math.round(end.x) + direction * distance;
+        if (x < rect.left || x > rect.right) break;
+        const runs = runsAt(x);
+        if (runs.length !== 1 || runs[0].end - runs[0].start > 80) continue;
+        const run = runs[0], prediction = end.y + (x - end.x) * slope;
+        const y = clamp(prediction, run.start, run.end);
+        if (Math.hypot(x - end.x, y - end.y) > 12) continue;
+        const entry = { x, y };
+        if (inclusionPathViolation([end, entry], {
+          inclusionMask, width, height, rect, maximumCorrection: 0,
+        })) continue;
+        return { run, entry, trim, start: end };
+      }
+    }
+    return null;
+  };
+  const complete = (support, direction) => {
+    const tail = [];
+    let trim = 0;
+    let previous = support.at(-1);
+    let run = runsAt(Math.round(previous.x)).find(candidate => previous.y >= candidate.start - 0.5 && previous.y <= candidate.end + 0.5);
+    // Require some real curve support, not just a lone clicked pixel or guide.
+    if (support.slice(-32).filter(point => point.observed && !point.anchor).length < 6) return { tail, trim };
+    if (!run) {
+      const connection = localEntry(support, direction);
+      if (!connection) return { tail, trim };
+      const start = connection.start, span = Math.abs(connection.entry.x - Math.round(start.x));
+      trim = connection.trim;
+      for (let step = 1; step <= span; step++) {
+        tail.push({
+          x: Math.round(start.x) + direction * step,
+          y: start.y + (connection.entry.y - start.y) * step / span,
+          observed: false, confidence: 0.2, candidateCount: 0, thickness: 0,
+          penInferred: true, occlusionInferred: true, origin: "pen-estimate",
+          inferenceMethod: "painted-corridor", inferenceModel: "local-entry",
+          inferenceUncertainty: Math.max(1, (connection.run.end - connection.run.start) / 2),
+        });
+      }
+      previous = tail.at(-1);
+      run = connection.run;
+    }
+    const endpointOffset = previous.y - run.center;
+    const initialOffset = guides.length === 1 && Math.abs(endpointOffset - seedOffset) > Math.max(4, (run.end - run.start) * 0.225)
+      ? seedOffset : endpointOffset;
+    const limit = direction > 0 ? Math.floor(rect.right) : Math.ceil(rect.left);
+    for (let x = Math.round(previous.x) + direction; direction > 0 ? x <= limit : x >= limit; x += direction) {
+      // One connected narrow run is a tube. At a split or a near-vertical
+      // section the scan-line model has no unambiguous continuation; defer to
+      // the existing guided 2D tracer rather than invent a branch.
+      const connected = runsAt(x).filter(candidate => candidate.start <= run.end + 1 && candidate.end >= run.start - 1);
+      if (connected.length !== 1) break;
+      const nextRun = connected[0];
+      if (nextRun.end - nextRun.start > 80) break;
+      const halfWidth = (nextRun.end - nextRun.start) / 2;
+      // Fade the observed stroke's offset from the brush centre over a short
+      // distance, instead of extrapolating a raster tangent out of the tube.
+      const offset = initialOffset * Math.max(0, 1 - (tail.length + 1) / 12);
+      const predictedY = clamp(nextRun.center + offset, nextRun.start, nextRun.end);
+      const candidates = clusterColumnCandidates(rgba, width, x, rect.top, rect.bottom,
+        target, threshold, exclusions, inclusionMask)
+        .filter(candidate => candidate.y >= nextRun.start && candidate.y <= nextRun.end
+          && candidate.thickness <= 9
+          && Math.abs(candidate.y - predictedY) <= Math.max(2, halfWidth * 0.65)
+          && Math.abs(candidate.y - previous.y) <= maxJump)
+        .sort((a, b) => Math.abs(a.y - predictedY) - Math.abs(b.y - predictedY) || a.distance - b.distance);
+      let point;
+      if (candidates.length) {
+        point = { ...candidateToPoint(candidates[0], x, threshold, candidates.length, targetStyle), penContinuation: true };
+        attachCandidateAmbiguity(point, candidates, candidates[0], Math.max(8, maxJump * 2.5));
+      } else {
+        point = {
+          x, y: predictedY, observed: false, confidence: 0.2,
+          candidateCount: 0, thickness: 0, penInferred: true,
+          occlusionInferred: true, origin: "pen-estimate",
+          inferenceMethod: "painted-corridor", inferenceModel: "brush-centre",
+          // Brush width limits the spatial estimate, but cannot establish the
+          // true subpixel location of a completely hidden curve.
+          inferenceUncertainty: Math.max(1, halfWidth),
+          unsupportedDistance: (previous.unsupportedDistance ?? 0) + 1,
+        };
+      }
+      // Check actual painted cells, not the local-mode entrance/exit allowance.
+      // This also forbids crossing an eraser cut or an unpainted diagonal gap.
+      if (inclusionPathViolation([previous, point], {
+        inclusionMask: painted, width, height, rect, maximumCorrection: 0,
+      })) break;
+      tail.push(point);
+      previous = point;
+      run = nextRun;
+    }
+    // Round caps commonly extend a few pixels beyond a healthy observed
+    // endpoint. Those are not a long occlusion and must not create estimates
+    // on an otherwise completely observed curve.
+    return tail.filter(point => !point.observed).length >= Math.max(8, maxGap + 1)
+      ? { tail, trim } : { tail: [], trim: 0 };
+  };
+  const left = complete([...path].reverse(), -1);
+  const right = complete(path, 1);
+  if (!left.tail.length && !right.tail.length) return path;
+  const retained = path.slice(left.trim, path.length - right.trim);
+  // A surviving same-colour branch can occupy a wide brush's edge while the
+  // intended curve is hidden near its centre. Only in this long-gap assisted
+  // case reconsider remote non-guide points. Preserve matching central ink;
+  // otherwise explicitly estimate the painted trajectory, not that other ink.
+  // Multiple user guides already define the hidden route and its bends; do
+  // not substitute a global brush-centre model for that stronger evidence.
+  if (guides.length !== 1) return [...left.tail.reverse(), ...retained, ...right.tail];
+  const corrected = retained.map(point => {
+    if (point.anchor || point.userGuided) return point;
+    const x = Math.round(point.x), runs = runsAt(x);
+    if (runs.length !== 1 || runs[0].end - runs[0].start > 80) return point;
+    const run = runs[0], halfWidth = (run.end - run.start) / 2;
+    const prediction = clamp(run.center + seedOffset, run.start, run.end);
+    const tolerance = Math.max(4, halfWidth * 0.45);
+    if (Math.abs(point.y - prediction) <= tolerance) return point;
+    const candidates = clusterColumnCandidates(rgba, width, x, rect.top, rect.bottom,
+      target, threshold, exclusions, inclusionMask)
+      .filter(candidate => candidate.thickness <= 9 && Math.abs(candidate.y - prediction) <= tolerance)
+      .sort((a, b) => Math.abs(a.y - prediction) - Math.abs(b.y - prediction));
+    if (candidates.length) return { ...candidateToPoint(candidates[0], x, threshold, candidates.length, targetStyle), penContinuation: true };
+    return {
+      x: point.x, y: prediction, observed: false, confidence: 0.2,
+      candidateCount: 0, thickness: 0, penInferred: true, occlusionInferred: true,
+      origin: "pen-estimate", inferenceMethod: "painted-corridor", inferenceModel: "brush-centre",
+      inferenceUncertainty: Math.max(1, halfWidth),
+    };
+  });
+  return [...left.tail.reverse(), ...corrected, ...right.tail];
+}
+
 function fillPathGaps(points) {
   if (points.length < 2) return points;
   const sorted = [...points].sort((a, b) => a.x - b.x);
@@ -3308,6 +3481,9 @@ function scoreGapModel(model, support, {
 function fitInferredPathGaps(path, {
   rect = null,
   minimumSupport = 4,
+  inclusionMask = null,
+  width = null,
+  height = null,
 } = {}) {
   if (!Array.isArray(path) || path.length < 3) return (path ?? []).map((point) => ({ ...point }));
   const refined = path.map((point) => ({ ...point }));
@@ -3426,6 +3602,17 @@ function fitInferredPathGaps(path, {
       blend *= allowedDeviation / (maximumCurveDeviation * blend);
     }
     if (blend < 0.12) continue;
+
+    // A fit is optional; a painted/erased boundary is not. If smoothing would
+    // leave the valid underlying route, retain that route instead of making
+    // the final Pen validator reject the entire extraction.
+    if (inclusionMask?.data && Number.isFinite(width) && rect) {
+      const proposed = [leftBoundary, ...predictions.map(prediction => ({
+        ...refined[prediction.cursor],
+        y: clamp(prediction.linearY + (prediction.ensembleY - prediction.linearY) * blend, rect.top, rect.bottom),
+      })), rightBoundary];
+      if (inclusionPathViolation(proposed, { inclusionMask, width, height, rect })) continue;
+    }
 
     for (const prediction of predictions) {
       const point = refined[prediction.cursor];
@@ -4582,21 +4769,28 @@ function discoverColoredSeries({
 function darkestBandPresence(rgba, width, height, axis, coordinate, threshold, tolerance = 2) {
   const length = axis === "row" ? width : height;
   const crossLength = axis === "row" ? height : width;
-  const prefix = new Int32Array(length + 1);
+  const all = new Int32Array(length + 1);
+  const neutral = new Int32Array(length + 1);
   for (let along = 0; along < length; along += 1) {
-    let present = 0;
-    for (let offset = -tolerance; offset <= tolerance && !present; offset += 1) {
+    let present = 0, neutralInk = 0;
+    for (let offset = -tolerance; offset <= tolerance && !neutralInk; offset += 1) {
       const cross = coordinate + offset;
       if (cross < 0 || cross >= crossLength) continue;
       const x = axis === "row" ? along : cross;
       const y = axis === "row" ? cross : along;
       const index = (y * width + x) * 4;
       const luminance = 0.2126 * rgba[index] + 0.7152 * rgba[index + 1] + 0.0722 * rgba[index + 2];
-      present = rgba[index + 3] >= 32 && luminance <= threshold ? 1 : 0;
+      if (rgba[index + 3] >= 32 && luminance <= threshold) {
+        present = 1;
+        const chroma = Math.max(rgba[index], rgba[index + 1], rgba[index + 2])
+          - Math.min(rgba[index], rgba[index + 1], rgba[index + 2]);
+        if (chroma <= 45) neutralInk = 1;
+      }
     }
-    prefix[along + 1] = prefix[along] + present;
+    all[along + 1] = all[along] + present;
+    neutral[along + 1] = neutral[along] + neutralInk;
   }
-  return prefix;
+  return { all, neutral };
 }
 
 function strongestSeparatedPeaks(scores, count = 22, separation = 4) {
@@ -4728,9 +4922,39 @@ function detectPlotRects(rgba, width, height, { darkThreshold = 135, maxResults 
     darkestBandPresence(rgba, width, height, "column", x, darkThreshold),
   ]));
 
+  // A bold zero/reference line can span the entire plot. A narrow coloured
+  // stroke continuing on both sides is evidence against using it as a panel
+  // boundary. Cache witnesses per row, independent of candidate rectangles.
+  const crossingColumns = new Map();
+  function strokeCrossesRow(row, left, right) {
+    if (!crossingColumns.has(row)) {
+      const xs = [];
+      const step = clamp(Math.round(height * 0.006), 6, 12);
+      if (row >= 2 * step && row + 2 * step < height) {
+        for (let x = 2; x < width - 2; x++) {
+          const offsets = [-2, -1, 1, 2].map(n => ((row + n * step) * width + x) * 4);
+          const [i] = offsets;
+          if (Math.max(rgba[i], rgba[i + 1], rgba[i + 2]) - Math.min(rgba[i], rgba[i + 1], rgba[i + 2]) < 65) continue;
+          if (offsets.every(j => rgba[j + 3] >= 192 && [0, 1, 2].every(k => Math.abs(rgba[j + k] - rgba[i + k]) <= 24))) xs.push(x);
+        }
+      }
+      // A shaded background is not a narrow crossing stroke.
+      const witnesses = [];
+      for (let i = 0; i < xs.length;) {
+        let j = i + 1;
+        while (j < xs.length && xs[j] === xs[j - 1] + 1) j++;
+        if (j - i <= 16) witnesses.push(xs[(i + j - 1) >> 1]);
+        i = j;
+      }
+      crossingColumns.set(row, witnesses);
+    }
+    return crossingColumns.get(row).some(x => x > left + 4 && x < right - 4);
+  }
+
   const proposals = [];
   const minimumWidth = Math.max(40, width * 0.15);
   const minimumHeight = Math.max(40, height * 0.12);
+  const neutralCoverage = (band, start, end) => (band.neutral[end + 1] - band.neutral[start]) / (end - start + 1);
 
   for (let topIndex = 0; topIndex < rowCandidates.length; topIndex += 1) {
     const top = rowCandidates[topIndex];
@@ -4744,27 +4968,35 @@ function detectPlotRects(rgba, width, height, { darkThreshold = 135, maxResults 
           if (right - left < minimumWidth) continue;
           const horizontalLength = right - left + 1;
           const verticalLength = bottom - top + 1;
-          const topPrefix = rowPrefixes.get(top);
-          const bottomPrefix = rowPrefixes.get(bottom);
-          const leftPrefix = columnPrefixes.get(left);
-          const rightPrefix = columnPrefixes.get(right);
+          const topPrefix = rowPrefixes.get(top).all;
+          const bottomPrefix = rowPrefixes.get(bottom).all;
+          const leftPrefix = columnPrefixes.get(left).all;
+          const rightPrefix = columnPrefixes.get(right).all;
           const topCoverage = (topPrefix[right + 1] - topPrefix[left]) / horizontalLength;
           const bottomCoverage = (bottomPrefix[right + 1] - bottomPrefix[left]) / horizontalLength;
           const leftCoverage = (leftPrefix[bottom + 1] - leftPrefix[top]) / verticalLength;
           const rightCoverage = (rightPrefix[bottom + 1] - rightPrefix[top]) / verticalLength;
           const weakestEdge = Math.min(topCoverage, bottomCoverage, leftCoverage, rightCoverage);
           const meanCoverage = (topCoverage + bottomCoverage + leftCoverage + rightCoverage) / 4;
+          if (weakestEdge < 0.28 || meanCoverage < 0.42) continue;
+          const neutralFrame = neutralCoverage(rowPrefixes.get(top), left, right) > 0.85
+            && neutralCoverage(rowPrefixes.get(bottom), left, right) > 0.85
+            && neutralCoverage(columnPrefixes.get(left), top, bottom) > 0.85
+            && neutralCoverage(columnPrefixes.get(right), top, bottom) > 0.85;
+          const dividerInk = neutralFrame ? "neutral" : "all";
           const areaFraction = (horizontalLength * verticalLength) / (width * height);
           let internalDividers = 0;
           for (const internalY of rowCandidates) {
             if (internalY <= top + 4 || internalY >= bottom - 4) continue;
-            const prefix = rowPrefixes.get(internalY);
+            // A saturated data stroke inside a black frame is not a panel
+            // divider. The outer-edge scores still accept coloured frames.
+            const prefix = rowPrefixes.get(internalY)[dividerInk];
             const coverage = (prefix[right + 1] - prefix[left]) / horizontalLength;
-            if (coverage >= 0.92) internalDividers += 1;
+            if (coverage >= 0.92 && !(neutralFrame && strokeCrossesRow(internalY, left, right))) internalDividers += 1;
           }
           for (const internalX of columnCandidates) {
             if (internalX <= left + 4 || internalX >= right - 4) continue;
-            const prefix = columnPrefixes.get(internalX);
+            const prefix = columnPrefixes.get(internalX)[dividerInk];
             const coverage = (prefix[bottom + 1] - prefix[top]) / verticalLength;
             if (coverage >= 0.92) internalDividers += 1;
           }
@@ -4785,7 +5017,6 @@ function detectPlotRects(rgba, width, height, { darkThreshold = 135, maxResults 
             + Math.sqrt(areaFraction) * 0.04
             - structurePenalty
             - imageBorderPenalty;
-          if (weakestEdge < 0.28 || meanCoverage < 0.42) continue;
           const topStroke = frameStrokeExtent(rgba, width, height, {
             axis: "row", coordinate: top, start: left, end: right, darkThreshold,
           });
@@ -5071,11 +5302,15 @@ function suggestInterferenceMasks({
 function pathToData(path, xCalibration, yCalibration) {
   if (!validateCalibration(xCalibration) || !validateCalibration(yCalibration)) return [];
   return path.map((point) => {
-    const xUncertainty = calibrationUncertaintyAtPixel(point.x, xCalibration);
+    // A brush-centre estimate in a transposed scan is uncertain in X, not Y.
+    // Keep the established uncertainty convention for every other point.
+    const verticalPenEstimate = point.penInferred && point.traceOrientation === "vertical";
+    const xUncertainty = calibrationUncertaintyAtPixel(point.x, xCalibration,
+      verticalPenEstimate ? point.inferenceUncertainty ?? 0 : 0);
     const yUncertainty = calibrationUncertaintyAtPixel(
       point.y,
       yCalibration,
-      point.inferenceUncertainty ?? 0,
+      verticalPenEstimate ? 0 : point.inferenceUncertainty ?? 0,
     );
     return {
       ...point,
@@ -5124,6 +5359,10 @@ function interpolateOrderedPathPoint(left, right, fraction, parametricOrder) {
   point.anchor = false;
   point.userGuided = false;
   if (left.automaticGuidance || right.automaticGuidance) point.automaticGuidance = true;
+  if (left.penInferred || right.penInferred) {
+    point.penInferred = true;
+    point.origin = "pen-estimate";
+  }
   const occlusionInferred = Boolean(left.occlusionInferred || right.occlusionInferred);
   const patternInferred = Boolean(left.patternInferred || right.patternInferred);
   if (occlusionInferred || patternInferred) {
@@ -5375,6 +5614,10 @@ function interpolatePixelPath(sortedPath, sampleXs) {
       thickness: (left.thickness ?? 0) + localFraction * ((right.thickness ?? 0) - (left.thickness ?? 0)),
     };
     if (left.automaticGuidance || right.automaticGuidance) sampledPoint.automaticGuidance = true;
+    if (left.penInferred || right.penInferred) {
+      sampledPoint.penInferred = true;
+      sampledPoint.origin = "pen-estimate";
+    }
     const ambiguitySource = localFraction <= 0.5 ? left : right;
     if (Array.isArray(ambiguitySource.ambiguityAlternatives)) {
       sampledPoint.ambiguityAlternatives = [...ambiguitySource.ambiguityAlternatives];
@@ -6034,7 +6277,7 @@ function csvEscape(value) {
   const text = String(value);
   return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
-return Object.freeze({ clamp, normalizeRect, fitCalibrationModel, calibrationError, validateCalibration, assessCalibrationQuality, pixelToValue, valueToPixel, calibrationUncertaintyAtPixel, snapCalibrationPoint, valueStepForPixelNudge, rgbDistanceSquared, compositedColorDistance, pixelAt, sampleRepresentativeColor, estimateColorThreshold, snapTargetPoint, prepareInclusionMask, inclusionMaskAllows, inclusionPathViolation, constrainPathToInclusionMask, clusterColumnCandidates, inferLineStyle, traceCurve, traceCurveThroughAnchors, refinePathCenterline, fitInferredPathGaps, extractMarkerCenters, inferMarkerSeries, discoverColoredSeries, detectPlotRects, detectPlotRect, suggestInterferenceMasks, pathToData, resamplePixelPath, resamplePixelPathArcLength, includeMandatoryParametricPoints, includeMandatoryPoints, resamplePixelPathGeometry, resamplePixelPathAdaptive, resamplePixelPathRoughness, resamplePath, findMostInformativeAmbiguity, findPathReviewRegions, assessPathQuality, preferOrdinaryTraceFallback, formatNumber, buildPairedCurveRows, csvEscape });
+return Object.freeze({ clamp, normalizeRect, fitCalibrationModel, calibrationError, validateCalibration, assessCalibrationQuality, pixelToValue, valueToPixel, calibrationUncertaintyAtPixel, snapCalibrationPoint, valueStepForPixelNudge, rgbDistanceSquared, compositedColorDistance, pixelAt, sampleRepresentativeColor, estimateColorThreshold, snapTargetPoint, prepareInclusionMask, inclusionMaskAllows, inclusionPathViolation, constrainPathToInclusionMask, clusterColumnCandidates, inferLineStyle, traceCurve, completePaintedTraceTails, traceCurveThroughAnchors, refinePathCenterline, fitInferredPathGaps, extractMarkerCenters, inferMarkerSeries, discoverColoredSeries, detectPlotRects, detectPlotRect, suggestInterferenceMasks, pathToData, resamplePixelPath, resamplePixelPathArcLength, includeMandatoryParametricPoints, includeMandatoryPoints, resamplePixelPathGeometry, resamplePixelPathAdaptive, resamplePixelPathRoughness, resamplePath, findMostInformativeAmbiguity, findPathReviewRegions, assessPathQuality, preferOrdinaryTraceFallback, formatNumber, buildPairedCurveRows, csvEscape });
 })();
 const SciTraceOutput = (() => {
 const {
@@ -6042,6 +6285,7 @@ constrainPathToInclusionMask,
   inclusionPathViolation,
   includeMandatoryParametricPoints,
   includeMandatoryPoints,
+  inclusionMaskAllows,
   resamplePixelPath,
   resamplePixelPathArcLength,
   resamplePixelPathAdaptive,
@@ -6116,12 +6360,32 @@ function prepareTraceOutput(path, {
   orientation = "horizontal",
   guides = [],
   markerData = false,
+  requireCurveSegment = false,
   geometryPath = null,
   ...corridor
 } = {}) {
   if (!path?.length) throw outputError("EMPTY_PATH", "未找到可用路径；请补充引导点或调整 Pen 后重新追踪");
   if ([...path, ...(geometryPath ?? [])].some((point) => !Number.isFinite(point?.x) || !Number.isFinite(point?.y))) {
     throw outputError("INVALID_PATH", "路径包含无效坐标；未替换上一次结果");
+  }
+  const geometry = geometryPath?.length ? geometryPath : path;
+  if (requireCurveSegment && !markerData && !geometry.some(point => Math.hypot(
+    point.x - geometry[0].x, point.y - geometry[0].y,
+  ) > 1e-7)) {
+    // An authoritative guide may be outside Pen, but the guide by itself is
+    // not an extracted curve. Accepting it also overwrites the user's output
+    // density with one point, so later successful retries appear empty.
+    if (corridor.inclusionMask?.mode === "strict"
+      && !inclusionMaskAllows(corridor.inclusionMask, corridor.width, geometry[0].x, geometry[0].y)) {
+      throw outputError("PEN_SEED_OUTSIDE", "目标点不在 Pen 涂画区域内；请补涂目标点，或切换为局部辅助后重试");
+    }
+    throw outputError("NO_CURVE_SEGMENT", "只找到目标点，未提取到曲线区段；请在清晰曲线处重选目标或调整 Pen");
+  }
+  if (requireCurveSegment && !markerData && corridor.inclusionMask?.mode === "local"
+    && !geometry.some(point => corridor.inclusionMask.data[Math.round(point.y) * corridor.width + Math.round(point.x)])) {
+    // A valid but truncated unpainted prefix is not a successful Pen repair.
+    // Keep the previous result rather than quietly ignoring the entire stroke.
+    throw outputError("PEN_NOT_REACHED", "未能接入 Pen 涂画区段；请将笔迹起点与可见曲线稍有重叠，必要时在遮挡两侧添加引导点");
   }
   // Marker guides identify a measured centre by ID; the click need not equal
   // that centre. Continuous-line guides instead require exact coordinates.
@@ -6155,7 +6419,9 @@ function prepareTraceOutput(path, {
   }
   const mandatory = rawPath.filter((point) => point.anchor || point.userGuided);
   let sampled = displayed;
-  if (count !== null && !markerData) {
+  // Manual series are an ordered list of clicks, not samples of a fitted
+  // path. A global export density or a restored count must never add points.
+  if (count !== null && !markerData && parameters.extractionMode !== "manual") {
     sampled = retainTraceGuides(
       sampleTracePath(rawPath, count, parameters, orientation), mandatory, count, orientation,
     );
@@ -7638,6 +7904,161 @@ function insertExactGuides(path, anchors, { closed = false, imageOptions } = {})
   return result.map((point, index) => ({ ...point, parametricOrder: index }));
 }
 
+// Join ink only across a short, visibly overprinted transverse stroke. Keep
+// these cells distinct from observations; in particular, never close whitespace.
+function markOverprintedGaps({ mask, localWidth: w, localHeight: h, safeRect }, image, maxGap) {
+  const gapLimit = Math.min(12, maxGap);
+  const { rgba, width } = image;
+  for (let x = 0; x < w; x++) {
+    let previous = -Infinity;
+    for (let y = 0; y < h; y++) {
+      if (!mask[y * w + x]) continue;
+      const gap = y - previous - 1;
+      if (gap > 0 && gap <= gapLimit) {
+        const middle = previous + Math.ceil(gap / 2);
+        let covered = true;
+        for (let row = previous + 1; row < y && covered; row++) {
+          const i = ((row + safeRect.top) * width + x + safeRect.left) * 4;
+          covered = rgba[i + 3] >= 192 && Math.min(rgba[i], rgba[i + 1], rgba[i + 2]) < 210;
+          if (covered && row === middle) {
+            covered = [-1, 1].some(sign => {
+              const dx = sign * Math.max(4, gap), j = i + dx * 4;
+              return x + dx >= 0 && x + dx < w && rgba[j + 3] >= 192
+                && [0, 1, 2].every(k => Math.abs(rgba[i + k] - rgba[j + k]) <= 28);
+            });
+          }
+        }
+        if (covered) for (let row = previous + 1; row < y; row++) mask[row * w + x] = 2;
+      }
+      previous = y;
+    }
+  }
+}
+
+function profileTurnComponent(record, seed) {
+  const { localWidth: w, localHeight: h, mask } = record;
+  const component = floodComponent(record, seed);
+  if (component.length < 48 || component.length > mask.length * 0.24) return null;
+  let xmin = w, xmax = -1, ymin = h, ymax = -1;
+  const low = new Int32Array(w).fill(h), high = new Int32Array(w).fill(-1);
+  const count = new Int32Array(w), member = new Uint8Array(mask.length);
+  for (const index of component) {
+    const x = index % w, y = Math.floor(index / w);
+    xmin = Math.min(xmin, x); xmax = Math.max(xmax, x);
+    ymin = Math.min(ymin, y); ymax = Math.max(ymax, y);
+    low[x] = Math.min(low[x], y); high[x] = Math.max(high[x], y);
+    count[x]++;
+    member[index] = mask[index];
+  }
+  const spanY = ymax - ymin;
+  if (xmax - xmin < Math.max(36, w * 0.28) || spanY < Math.max(48, h * 0.3)) return null;
+  const ink = (x, y) => {
+    x = Math.round(x); y = Math.round(y);
+    return x >= 0 && x < w && y >= 0 && y < h ? member[y * w + x] : 0;
+  };
+  // Reject forks and loops: they have separated runs in the same column.
+  // At an antialiased occluder edge a neighbouring column can establish the
+  // same short gap, but a blank fork is never evidence of overprinting.
+  for (let x = xmin; x <= xmax; x++) {
+    if (high[x] - low[x] + 1 - count[x] <= 2) continue;
+    for (let y = low[x]; y <= high[x]; y++) {
+      if (!ink(x, y) && ![-1, 1].some(dx => [-1, 0, 1].some(dy => ink(x + dx, y + dy) === 2))) return null;
+    }
+  }
+  return { xmin, xmax, ymin, ymax, spanY, low, high, ink };
+}
+
+function incomingLimb(profile, sy, height) {
+  const { xmin, xmax, ymin, ymax, low, high, spanY, ink } = profile;
+  const entryY = sy === 1 ? ymin : ymax;
+  if ((sy === 1 ? ymin : height - 1 - ymax) > 10) return null;
+  // Measure the isolated incoming limb where it enters the plot frame.
+  const widths = [], centers = [];
+  for (let d = 1; d <= Math.min(20, spanY * 0.12); d++) {
+    const y = entryY + sy * d;
+    let first = Infinity, last = -1;
+    for (let x = xmin; x <= xmax; x++) {
+      if (ink(x, y)) { first = Math.min(first, x); last = x; }
+    }
+    if (last >= first) { widths.push(last - first + 1); centers.push((first + last) / 2); }
+  }
+  if (widths.length < 4) return null;
+  const stroke = widths.sort((a, b) => a - b)[widths.length >> 1];
+  if (stroke > 16 || Math.max(...centers) - Math.min(...centers) > stroke + 2) return null;
+  const sx = centers[0] - xmin < xmax - centers[0] ? 1 : -1;
+  const startX = sx === 1 ? xmin : xmax, endX = sx === 1 ? xmax : xmin;
+  if (Math.abs(centers[0] - startX) > stroke + 2 || high[endX] - low[endX] > 2 * stroke + 2) return null;
+  const turnY = sy === 1 ? ymax : ymin;
+  if (Math.abs(turnY - (high[endX] + low[endX]) / 2) < Math.max(24, spanY * 0.2)) return null;
+  return { entryY, startX, endX, sx, sy, stroke };
+}
+
+function turnCenterline(profile, limb, rect) {
+  const { ink, low, high } = profile;
+  const { entryY, startX, endX, sx, sy, stroke } = limb;
+  const outline = [{ x: startX, y: entryY }];
+  // A single turn should not require a path many times longer than the ROI.
+  // Abandon noisy silhouettes before allocating unbounded geometry.
+  const budget = 5 * (rect.width + rect.height);
+  for (let x = startX; ; x += sx) {
+    const y = sy === 1 ? high[x] : low[x], a = outline.at(-1);
+    const steps = Math.ceil(Math.hypot(x - a.x, y - a.y));
+    if (outline.length + steps > budget) return null;
+    for (let k = 1; k <= steps; k++) outline.push({ x: a.x + (x - a.x) * k / steps, y: a.y + (y - a.y) * k / steps });
+    if (x === endX) break;
+  }
+  const path = [], window = Math.max(3, Math.round(stroke));
+  for (let i = 0; i < outline.length; i++) {
+    const p = outline[i], a = outline[Math.max(0, i - window)], b = outline[Math.min(outline.length - 1, i + window)];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (!len) return null;
+    const nx = sx * sy * (b.y - a.y) / len, ny = -sx * sy * (b.x - a.x) / len;
+    const sample = offset => ink(p.x + nx * offset, p.y + ny * offset);
+    // Column edges can be a pixel off the contour. Find the supported normal
+    // cross-section; if two limbs fuse, only the outside edge locates this arm.
+    let near = -1.5;
+    while (near <= 2 && !sample(near)) near += 0.5;
+    if (near > 2) return null;
+    let far = near;
+    while (far - near < stroke * 1.6 + 2 && sample(far + 0.5)) far += 0.5;
+    const fused = far - near > stroke * 1.55 + 1;
+    const offset = fused ? near + (stroke - 1) / 2 : (far + near) / 2;
+    const observed = !fused && sample(offset) === 1;
+    path.push({
+      x: p.x + nx * offset + rect.left, y: p.y + ny * offset + rect.top,
+      observed, imageObserved: observed, confidence: observed ? 0.92 : 0.4, thickness: stroke,
+      ...(!observed && { occlusionInferred: true, inferenceMethod: "stroke-outline", inferenceUncertainty: Math.max(1, stroke / 2) }),
+    });
+  }
+  return sx < 0 ? path.reverse() : path;
+}
+
+// For a clipped, almost vertical limb turning into a broad horizontal tail,
+// neither one Y per column nor one X per row describes the whole stroke.
+// Its outside outline still runs continuously around the turn. Walk that
+// outline by arc length and measure inward along its normal, not along Y.
+function traceSteepTurn(options) {
+  const { anchors, maxGap = 24, target } = options;
+  if (!anchors?.length || options.inclusionMask?.data || options.exclusions?.length || options.avoidPaths?.length
+    || options.strictGuideCorridor || !["auto", "line"].includes(options.targetStyle ?? "line")
+    || Math.max(target.r, target.g, target.b) - Math.min(target.r, target.g, target.b) <= 45) return null;
+  const record = buildTargetMask({ ...options, exclusions: [] });
+  const seed = nearestMaskIndex(record, anchors, 4);
+  if (seed < 0) return null;
+  markOverprintedGaps(record, options, maxGap);
+  const profile = profileTurnComponent(record, seed);
+  if (!profile) return null;
+  for (const sy of [1, -1]) {
+    const limb = incomingLimb(profile, sy, record.localHeight);
+    if (!limb) continue;
+    const path = turnCenterline(profile, limb, record.safeRect);
+    if (!path || anchors.some(a => nearestSegmentProjection(path, a, false).distance > Math.max(3, limb.stroke))) continue;
+    const guided = insertExactGuides(path, anchors, { imageOptions: options });
+    return guided.map((p, i) => ({ ...p, traceOrientation: "parametric", parametricOrder: i, closedPath: false }));
+  }
+  return null;
+}
+
 /**
  * Extract a genuinely two-dimensional curve. This deliberately targets simple
  * closed cycles and simple open paths first; ordinary and near-vertical curves
@@ -7837,12 +8258,13 @@ function traceParametricCurve({
     thinningIterations: skeleton.thinningIterations,
   };
 }
-return Object.freeze({ traceParametricCurve });
+return Object.freeze({ traceSteepTurn, traceParametricCurve });
 })();
 const SciComputeEngine = (() => {
 const {
 discoverColoredSeries,
   compositedColorDistance,
+  completePaintedTraceTails,
   extractMarkerCenters,
   fitInferredPathGaps,
   inferLineStyle,
@@ -7853,7 +8275,7 @@ discoverColoredSeries,
 } = SciCore;
 
 const {
-traceParametricCurve
+traceParametricCurve, traceSteepTurn
 } = SciParametricTrace;
 const {
 prepareTraceOutput
@@ -7966,7 +8388,13 @@ function traceLineInFrame(image, payload) {
   if (refinementMode !== "off") {
     path = refinePathCenterline({ ...options, path, iterations: 2 });
   }
-  if (refinementMode === "full") path = fitInferredPathGaps(path, { rect: options.rect });
+  if (refinementMode === "full") path = fitInferredPathGaps(path, {
+    rect: options.rect, inclusionMask: options.inclusionMask, width: image.width, height: image.height,
+  });
+  // A painted solid-line tube may continue far beyond the last visible target
+  // pixel. Continue through that tube or its short permitted local entrance,
+  // labelling missing ink as estimated. No endpoint inference without a Pen.
+  path = completePaintedTraceTails({ ...options, path, height: image.height, targetStyle });
   // Scan columns remain integral, but user guide coordinates do not. Restore
   // only an actually retained anchor, never manufacture a missing branch.
   path = path.map((point) => {
@@ -8032,7 +8460,8 @@ function transposeInclusionMask(mask, width, height) {
     }
     columns[y] = rowPainted ? 1 : 0;
   }
-  return { data, columns, allowed, erased, mode: mask.mode };
+  return { data, columns, allowed, erased, mode: mask.mode,
+    gates: (mask.gates ?? []).map(gate => ({ ...gate, x: gate.y, y: gate.x, nx: gate.ny, ny: gate.nx })) };
 }
 
 function transposeTracePayload(payload, width, height) {
@@ -8231,12 +8660,14 @@ function traceLine(image, payload) {
   delete tracePayload.orientationMode;
   let penFailure = null;
   const validateCandidate = (result) => {
-    if (!tracePayload.inclusionMask?.data || !result.path?.length) return result;
+    if (!result.path?.length) return result;
+    if (!tracePayload.inclusionMask?.data && result.path.length > 1) return result;
     try {
       const prepared = prepareTraceOutput(result.path, {
         inclusionMask: tracePayload.inclusionMask, width: image.width, height: image.height,
         rect: tracePayload.rect, orientation: result.orientation ?? "horizontal",
         guides: tracePayload.anchors,
+        requireCurveSegment: true,
       });
       return { ...result, path: prepared.rawPath };
     } catch (error) {
@@ -8274,6 +8705,19 @@ function traceLine(image, payload) {
   const horizontalConnectsGuides = mixedDirectionHint
     && scanLineConnectsGuides(horizontalResult, tracePayload.anchors, tracePayload.maxJump);
   const hasPen = Boolean(tracePayload.inclusionMask?.data);
+  // A long run at a scan endpoint is not necessarily a thick stroke: an
+  // edge-on limb can occupy hundreds of rows in a single image column.
+  const thickEndpoint = p => p.thickness >= Math.max(20, tracePayload.rect.height * 0.045);
+  if (horizontalResult.path.slice(0, 12).some(thickEndpoint) || horizontalResult.path.slice(-12).some(thickEndpoint)) {
+    const turn = traceSteepTurn({ ...image, ...tracePayload, targetStyle: horizontalResult.targetStyle });
+    // Do not buy vertical coverage by losing an already traced horizontal
+    // tail (e.g. if a genuine gap split the selected component).
+    const firstX = horizontalResult.path[0]?.x, lastX = horizontalResult.path.at(-1)?.x;
+    if (turn && turn[0].x <= firstX + 6 && turn.at(-1).x >= lastX - 6
+      && pathArcLength(turn) > pathArcLength(horizontalResult.path) * 1.15) {
+      return { ...horizontalResult, path: turn, orientation: "parametric" };
+    }
+  }
   // A healthy ordinary curve returns immediately. The transposed fallback is
   // only evaluated when the x-column model fails or the user supplies a Pen,
   // keeping ordinary one-click tracing fast and byte-for-byte equivalent.
@@ -9534,6 +9978,19 @@ const englishByChinese = new Map(Object.entries({
   "X：等待人工标定": "X: waiting for manual calibration",
   "Y：等待人工标定": "Y: waiting for manual calibration",
   "追踪曲线": "Trace curve",
+  "自动追踪曲线，或逐个手动取点": "Trace automatically or pick individual points",
+  "取点方式": "Extraction mode",
+  "自动追踪（默认）": "Automatic tracing (default)",
+  "手动取点": "Manual picking",
+  "保存或重置当前曲线后，可切换取点方式。": "Save or reset this curve to change extraction mode.",
+  "在绘图区逐个点击数据点，无需取色。按点击顺序记录；可拖动圆圈或用方向键微调。": "Click each point in the plot. No colour selection is needed. Points keep their click order; drag a circle or use the arrow keys to adjust it.",
+  "点击绘图区逐个取点；拖动圆圈可调整位置": "Click to add points in order; drag a circle to adjust its position",
+  "点击绘图区添加第一个数据点": "Click in the plot to add the first point",
+  "请先在第 2 步框选绘图区": "Select the plot area in step 2 first",
+  "手动曲线始终按点击顺序导出全部点，不插值。": "Manual curves always export every clicked point in order, without interpolation.",
+  "手动取点：请对照原图复核位置": "Manual points: check their positions against the image",
+  "已清空手动数据点，可继续取点或撤销": "Manual points cleared. Click to add points, or undo.",
+  "切换取点方式": "Change extraction mode",
   "点击目标后立即智能追踪，歧义处再补引导点": "Click the target to trace; add guide points only where ambiguous",
   "曲线名称，例如 DFT-MD / Ti = 6 eV": "Curve name, e.g. DFT-MD / Ti = 6 eV",
   "曲线名称（可选）": "Curve name (optional)",
@@ -9604,9 +10061,14 @@ const englishByChinese = new Map(Object.entries({
   "Pen 范围": "Pen scope",
   "仅在涂画区域提取（默认）": "Painted area only (default)",
   "局部辅助（沿两端延伸）": "Local assistance (extend from stroke ends)",
+  "局部辅助（默认，沿两端延伸）": "Local assistance (default, extend from stroke ends)",
+  "仅在涂画区域提取（完整路径）": "Painted area only (full route)",
+  "改用局部辅助": "Use local assistance",
+  "未能接入 Pen 涂画区段；请将笔迹起点与可见曲线稍有重叠，必要时在遮挡两侧添加引导点": "The trace could not reach the painted section. Overlap the start of the stroke with visible ink; add guides on both sides of the occlusion if needed.",
   "仅搜索涂画区域": "Painted area only",
   "涂画区段内约束 · 两端允许延伸": "Painted sections constrained · extension at stroke ends",
-  "默认只提取涂画区域。局部辅助会锁定已涂区段，只允许沿笔迹两端接续，不会从侧面绕到其它曲线。虚线表示入口和出口边界；转弯处请顺着曲线涂画。引导点保持固定。": "By default, only painted pixels are extracted. Local assistance locks each painted section and allows continuation only beyond its ends, not sideways onto another curve. Dashed lines mark entry and exit boundaries; follow the curve when painting turns. Guides stay fixed.",
+  "默认只提取涂画区域。局部辅助会锁定已涂区段，只允许沿笔迹两端接续，不会从侧面绕到其它曲线。虚线表示入口和出口边界；转弯处请顺着曲线涂画。引导点保持固定。连续涂抹可辅助估计被完全遮挡的实线段；橙色点是估计，不是观测。": "By default, extraction stays inside the paint. Local assistance locks painted sections and allows continuation beyond their ends, not sideways onto another curve. Dashed lines mark entry and exit boundaries; follow the curve when painting turns. Guides stay fixed. Continuous painting can help estimate hidden solid-line sections; orange points are estimates, not observations.",
+  "默认局部辅助：只涂需要修正的区段，并与可见曲线稍有重叠。已涂区段只在 Pen 内搜索，其余部分沿两端接续。若选“仅在涂画区域提取”，请涂完整路径并覆盖原选点。引导点保持固定；完全遮挡处的橙色点是估计，不是观测。": "Local assistance is the default: paint only the section to repair, slightly overlapping visible ink. Painted sections are searched only inside the Pen; the rest continues through the stroke ends. For Painted area only, cover the full route and the original click. Guides stay fixed; orange points in hidden sections are estimates, not observations.",
   "二维模式使用弧长采样和引导路径；扫描跳跃、扫描间隔、严格扫描走廊及已存同色避让不适用。中心校正开关有效，遮挡由二维路径重连处理。": "2D mode uses arc-length sampling and guided paths. Scan jumps, scan gaps, strict scan guidance and saved-color avoidance do not apply. Center refinement can be switched off; gaps are handled by 2D reconnection.",
   "当前结果尚未按新设置更新；请重新追踪，或撤销本次调整": "The result has not been updated for these settings. Retry tracing or undo the adjustment.",
   "请编辑并重新追踪此已存曲线": "Edit and retrace this saved curve",
@@ -9615,6 +10077,8 @@ const englishByChinese = new Map(Object.entries({
   "路径未经过全部引导点；请调整走廊或切换二维追踪": "The path does not pass through every guide. Adjust the corridor or select 2D tracing.",
   "路径包含无效坐标；未替换上一次结果": "The path contains invalid coordinates; the previous result was not replaced.",
   "未找到可用路径；请补充引导点或调整 Pen 后重新追踪": "No usable path was found. Add guides or adjust the Pen, then retry.",
+  "目标点不在 Pen 涂画区域内；请补涂目标点，或切换为局部辅助后重试": "The target click is outside the painted Pen area. Paint over it or switch to Local assistance, then retry.",
+  "只找到目标点，未提取到曲线区段；请在清晰曲线处重选目标或调整 Pen": "Only the target point was found, not a curve segment. Pick a clear part of the curve or adjust the Pen.",
   "二维弧长采样": "2D arc-length sampling",
   "二维引导路径": "2D guided path",
   "更改 Pen 范围": "Change Pen scope",
@@ -9773,6 +10237,8 @@ const englishByChinese = new Map(Object.entries({
   "已定位最有信息量的分叉；请在高亮候选中点击正确曲线，随后将自动全局重追踪": "Located the most informative split. Click the correct highlighted candidate and the curve will be retraced globally.",
   "已定位需要复核的位置；请点击曲线应经过的位置，随后将自动重新追踪": "Located the review region. Click where the curve should pass and it will be retraced automatically.",
   "遮挡推断": "Occlusion inference",
+  "Pen 路径估计": "Pen path estimate",
+  "已涂路径，非原图观测": "painted route, not observed image data",
   "低置信度": "Low confidence",
   "同色候选歧义": "Ambiguous same-color candidates",
   "拟合不确定度较高": "High fitting uncertainty",
@@ -10267,7 +10733,7 @@ let targetSelectionSequence = 0;
 let traceTaskSequence = 0;
 
 const computeClient = createComputeClient({
-  workerUrl: new URL("src/trace-worker.js?v=0.20.0-preview.3.23", document.baseURI).href,
+  workerUrl: new URL("src/trace-worker.js?v=0.21.0", document.baseURI).href,
 });
 
 function currentComputeImage() {
@@ -10299,13 +10765,17 @@ function runBackgroundOperation(operation, payload) {
 const editableControlSelectors = [
   "#x-scale", "#y-scale", "#x-value-1", "#x-value-2", "#x-value-3", "#x-value-4", "#x-value-5",
   "#y-value-1", "#y-value-2", "#y-value-3", "#y-value-4", "#y-value-5", "#x-label", "#y-label",
-  "#series-label", "#color-threshold", "#max-jump", "#max-gap", "#sampling-mode",
+  "#series-label", "#extraction-mode", "#color-threshold", "#max-jump", "#max-gap", "#sampling-mode",
   "#peak-density", "#peak-width", "#noise-density", "#noise-window", "#strict-guide",
   "#target-style", "#trace-orientation", "#path-refinement", "#trace-point-count", "#export-density",
   "#trace-corridor-width", "#trace-corridor-mode", "#calibration-snap",
 ];
 
 let imageLoadSequence = 0;
+function manualPicking() {
+  return $("#extraction-mode").value === "manual";
+}
+
 function colorToCss(color, fallback = "#111111") {
   if (!color || ![color.r, color.g, color.b].every(Number.isFinite)) return fallback;
   return `rgb(${Math.round(color.r)} ${Math.round(color.g)} ${Math.round(color.b)})`;
@@ -10713,6 +11183,7 @@ function restoreEditableSnapshot(snapshot) {
   invalidateTraceCorridor();
   $("#trace-corridor-mode").value = snapshot.controls?.["#trace-corridor-mode"]
     ?? (state.traceOrientation === "parametric" ? "strict" : "local");
+  $("#extraction-mode").value = "auto"; // Legacy drafts predate manual picking.
   for (const [selector, value] of Object.entries(snapshot.controls ?? {})) {
     const element = $(selector);
     if (!element) continue;
@@ -10823,7 +11294,7 @@ function syncModeControls() {
     button?.classList.toggle("button-accent", active);
     button?.setAttribute("aria-pressed", String(active));
   }
-  canvas.classList.toggle("mode-active", Boolean(state.mode));
+  canvas.classList.toggle("mode-active", Boolean(state.mode || (manualPicking() && state.plotRect)));
   canvas.classList.toggle("corridor-mode", state.mode === "corridor-pen" || state.mode === "corridor-erase");
 
   const magnifierHint = $("#magnifier-hint");
@@ -10878,7 +11349,7 @@ function resetExtraction({ keepCalibrationValues = true } = {}) {
   plotDetectionSequence += 1;
   state.traceStale = false;
   state.traceError = null;
-  $("#trace-corridor-mode").value = "strict";
+  $("#trace-corridor-mode").value = "local";
   interferenceScanSequence += 1;
   colorDiscoverySequence += 1;
   targetSelectionSequence += 1;
@@ -11347,12 +11818,12 @@ function drawGuideAnchors(drawingContext = context, transform = null) {
 }
 
 function pathReviewRegions() {
-  if (state.traceStale) return [];
+  if (manualPicking() || state.traceStale) return [];
   return findPathReviewRegions(state.path, state.plotRect);
 }
 
 function pathAmbiguityTarget() {
-  if (state.traceStale) return null;
+  if (manualPicking() || state.traceStale) return null;
   const evidencePath = state.rawPath.length ? state.rawPath : state.path;
   return findMostInformativeAmbiguity(evidencePath, state.plotRect, state.anchors);
 }
@@ -12121,6 +12592,8 @@ function renderSeriesList() {
     const distributionLabel = series.parameters?.targetStyle === "markers"
       ? objectLabel
       : objectLabel ? `${objectLabel} · ${samplingLabel}` : samplingLabel;
+    const methodSummary = series.parameters?.extractionMode === "manual" ? "手动取点"
+      : `${guideCount} 引导点 · ${distributionLabel} · ${coverage}% 观测`;
     const safeLabel = escapeHtml(series.label || `Curve ${index + 1}`);
     const safeSeriesId = escapeHtml(series.id);
     const color = seriesTargetColor(series, index);
@@ -12132,7 +12605,7 @@ function renderSeriesList() {
         <span class="series-color" style="background:${color}" title="目标曲线采样颜色"></span>
         <div class="series-copy">
           <strong data-i18n-skip>${safeLabel}</strong>
-          <span>${displayPointCount} 数据点 · ${guideCount} 引导点 · ${distributionLabel} · ${coverage}% 观测 · ${visibilityStatus}</span>
+          <span>${displayPointCount} 数据点 · ${methodSummary} · ${visibilityStatus}</span>
         </div>
         <div class="series-actions">
           <button type="button" data-action="visibility" aria-pressed="${Boolean(series.visible)}">${visibilityLabel}</button>
@@ -12254,7 +12727,7 @@ function deleteGuideAnchor(index) {
 }
 
 function sortDataPoints() {
-  if (state.traceOrientation === "parametric") {
+  if (manualPicking() || state.traceOrientation === "parametric") {
     // The array itself is the editable traversal. Sorting a loop by X or Y
     // would split it into two branches and corrupt export order.
   } else if (state.traceOrientation === "vertical") {
@@ -12314,7 +12787,7 @@ function minimumTraceAnchorCount() {
 }
 
 function syncPointCountInput() {
-  if (state.path.length) $("#trace-point-count").value = String(state.path.length);
+  if (!manualPicking() && state.path.length) $("#trace-point-count").value = String(state.path.length);
 }
 
 function syncPointCursor() {
@@ -12378,11 +12851,12 @@ function updatePointListRow(point) {
   yInput.step = pointCoordinateInputStep(point, "y");
   const originLabel = point.anchor
     ? "引导基准点"
-    : point.origin === "manual" ? "用户新增" : point.observed === false ? "遮挡推断" : "自动追踪";
+    : point.origin === "manual" ? "用户新增" : point.penInferred ? "Pen 路径估计" : point.observed === false ? "遮挡推断" : "自动追踪";
   const uncertainty = Number.isFinite(point.inferenceUncertainty)
     ? ` · 估计不确定度 ±${formatNumber(point.inferenceUncertainty, 3)} px`
     : "";
-  const inferenceModel = point.inferenceModel ? ` · 遮挡恢复 ${point.inferenceModel}` : "";
+  const inferenceModel = point.penInferred ? " · 已涂路径，非原图观测"
+    : point.inferenceModel ? ` · 遮挡恢复 ${point.inferenceModel}` : "";
   const corridorLabel = point.corridorConstrained ? " · Pen 边界修正" : "";
   const coordinateUncertainty = pointCoordinateUncertaintyText(point);
   row.title = `pixel (${formatNumber(point.x, 8)}, ${formatNumber(point.y, 8)}) · ${originLabel}${inferenceModel}${uncertainty}${coordinateUncertainty}${corridorLabel}`;
@@ -12396,7 +12870,7 @@ function renderPointList() {
   $("#point-x-heading").textContent = calibrated ? ($("#x-label").value.trim() || "x") : "x (px)";
   $("#point-y-heading").textContent = calibrated ? ($("#y-label").value.trim() || "y") : "y (px)";
   if (!state.path.length) {
-    const message = state.editingSeriesId
+    const message = manualPicking() ? "点击绘图区添加第一个数据点" : state.editingSeriesId
       ? "当前编辑曲线已清空；可重新自动追踪，或重置当前曲线恢复已存版本"
       : state.series.length
         ? '当前没有正在编辑的曲线；点击已存曲线的“编辑”载入坐标'
@@ -12422,11 +12896,11 @@ function renderPointList() {
     const yStep = pointCoordinateInputStep(point, "y");
     const originLabel = point.anchor
       ? "引导基准点"
-      : point.origin === "manual" ? "用户新增" : point.observed === false ? "遮挡推断" : "自动追踪";
+      : point.origin === "manual" ? "用户新增" : point.penInferred ? "Pen 路径估计" : point.observed === false ? "遮挡推断" : "自动追踪";
     const uncertainty = Number.isFinite(point.inferenceUncertainty)
       ? ` · 估计不确定度 ±${formatNumber(point.inferenceUncertainty, 3)} px`
       : "";
-    const inferenceModel = point.inferenceModel
+    const inferenceModel = point.penInferred ? " · 已涂路径，非原图观测" : point.inferenceModel
       ? ` · 遮挡恢复 ${point.inferenceModel}`
       : "";
     const reviewLabel = reviewPointIndices.has(index) ? " · 当前智能复核区" : "";
@@ -12453,10 +12927,11 @@ function escapeHtml(value) {
 
 function activeTraceParameters() {
   return {
+    extractionMode: manualPicking() ? "manual" : "auto",
     threshold: Number($("#color-threshold").value),
     maxJump: Number($("#max-jump").value),
     maxGap: Number($("#max-gap").value),
-    pointCount: state.path.length || activeTracePointCount(),
+    pointCount: manualPicking() ? state.path.length : state.path.length || activeTracePointCount(),
     strictGuidance: $("#strict-guide").checked,
     targetStyle: $("#target-style").value,
     automaticMarkerSeries: automaticMarkerSeriesActive(),
@@ -12644,6 +13119,7 @@ function beginReviewResolution() {
 }
 
 function updateUi() {
+  const manual = manualPicking();
   document.documentElement.dataset.computeMode = computeClient.mode();
   document.documentElement.dataset.computeBusy = state.computeBusy ?? "idle";
   document.documentElement.dataset.traceState = state.traceStale ? "stale" : "current";
@@ -12652,7 +13128,9 @@ function updateUi() {
   }
   syncModeControls();
   if (!state.mode) {
-    $("#mode-hint").textContent = state.seedColor
+    $("#mode-hint").textContent = manual
+      ? (state.plotRect ? "点击绘图区逐个取点；拖动圆圈可调整位置" : "请先在第 2 步框选绘图区")
+      : state.seedColor
       ? "左键空白处新增 · 拖动圆圈/菱形 · 右键删除附近最近的普通点"
       : "可继续标定或调整追踪参数";
   }
@@ -12691,7 +13169,9 @@ function updateUi() {
   const coordinateAudit = syncCalibrationQuality();
   syncSavedCalibrationControls();
 
-  if (state.seedColor) {
+  if (manual) {
+    $("#seed-status").textContent = `手动取点 · ${state.path.length} 点`;
+  } else if (state.seedColor) {
     const { r, g, b } = state.seedColor;
     $("#seed-swatch").style.background = `rgb(${r} ${g} ${b})`;
     const guideText = `${state.anchors.length || 1} 个引导基准点`;
@@ -12730,12 +13210,20 @@ function updateUi() {
     || (requestedOrientation === "auto" && state.traceOrientation === "parametric"));
   $("#trace-2d-settings-help").hidden = !parametricMode;
   const hasTarget = Boolean(state.seedColor);
+  const modeLocked = Boolean(hasTarget || state.path.length || state.editingSeriesId || state.traceCorridorOperations.length);
+  $("#extraction-mode").disabled = state.rotationPreviewActive || Boolean(state.computeBusy) || modeLocked;
+  $("#extraction-mode-lock").hidden = !modeLocked;
+  $("#manual-pick-help").hidden = !manual;
+  $(".trace-type-options").hidden = manual;
+  $(".advanced-options.trace-option-details").hidden = manual;
+  $("#trace-primary-action").hidden = manual;
+  $("#trace-curve").hidden = manual;
   $("#trace-primary-action").classList.toggle("has-target", hasTarget);
-  $("#trace-refinement-tools").hidden = !hasTarget;
-  $("#trace-assist-tools").hidden = !state.plotRect;
-  $("#trace-output-options").hidden = !hasTarget;
-  $("#trace-current-actions").hidden = !hasTarget && !state.editingSeriesId;
-  $("#save-series").hidden = !state.path.length && !state.series.length;
+  $("#trace-refinement-tools").hidden = manual || !hasTarget;
+  $("#trace-assist-tools").hidden = manual || !state.plotRect;
+  $("#trace-output-options").hidden = manual || !hasTarget;
+  $("#trace-current-actions").hidden = !modeLocked;
+  $("#save-series").hidden = !state.path.length && (manual || !state.series.length);
   $("#restart-session").disabled = !state.image;
   syncDraftRecovery();
   $("#pick-seed").disabled = Boolean(state.computeBusy);
@@ -12747,9 +13235,11 @@ function updateUi() {
   $("#target-style-summary").textContent = $("#target-style").selectedOptions[0]?.textContent ?? "自动 / 普通曲线";
   $("#trace-point-count-summary").textContent = `${$("#trace-point-count").value} 点`;
   const minimumAnchors = minimumTraceAnchorCount();
-  $("#trace-curve").disabled = Boolean(state.computeBusy)
+  $("#trace-curve").disabled = manual || Boolean(state.computeBusy)
     || !(state.imageData && state.plotRect && state.seedColor && state.anchors.length >= minimumAnchors);
   $("#retry-trace").disabled = $("#trace-curve").disabled;
+  $("#use-local-pen").hidden = true;
+  $("#use-local-pen").disabled = $("#trace-curve").disabled;
   $("#trace-error").hidden = !state.traceStale;
   $("#trace-error-title").textContent = state.computeBusy ? "正在重新追踪…" : "追踪未完成";
   $("#trace-error-history").hidden = !state.path.length;
@@ -12760,7 +13250,10 @@ function updateUi() {
     const mask = traceCorridorMask();
     if (mask?.mode === "strict") {
       const outside = state.anchors.flatMap((point, index) => inclusionMaskAllows(mask, canvas.width, point.x, point.y) ? [] : [`A${index + 1}`]);
-      if (outside.length) $("#trace-error-message").textContent = `${outside.join(", ")} · ${translateMessage("引导点在 Pen 外；请补涂完整路径，或选择局部辅助。引导点不会被移动或删除。")}`;
+      if (outside.length) {
+        $("#trace-error-message").textContent = `${outside.join(", ")} · ${translateMessage("引导点在 Pen 外；请补涂完整路径，或选择局部辅助。引导点不会被移动或删除。")}`;
+        $("#use-local-pen").hidden = false;
+      }
     }
   }
   $("#add-guide").disabled = Boolean(state.computeBusy) || !(state.plotRect && state.seedColor);
@@ -12774,7 +13267,7 @@ function updateUi() {
       : "默认保留同色散点；添加至少 4 个引导点后可启用强约束")
     : "拒绝偏离引导走廊的同色分支；普通曲线无需开启";
   const patternedLineMode = ["dashed", "dashdot", "dotted"].includes($("#target-style").value);
-  $("#trace-point-count").disabled = Boolean(state.computeBusy) || state.traceStale;
+  $("#trace-point-count").disabled = manual || Boolean(state.computeBusy) || state.traceStale;
   $("#sampling-mode").disabled = markerMode || parametricMode;
   $("#peak-density").disabled = markerMode || parametricMode;
   $("#peak-width").disabled = markerMode || parametricMode;
@@ -12796,9 +13289,9 @@ function updateUi() {
       : $("#target-style").value === "noisy"
         ? "适合带抖动的实验连续线：降低曲率平滑约束，并在快速波动处增加采样点。右键菱形可删除引导点。"
       : "普通曲线只需选择目标即可；分叉、重叠或遮挡时再添加引导点并打开可选辅助工具。";
-  $("#clear-curve").disabled = !(state.path.length || state.seedColor || state.editingSeriesId);
+  $("#clear-curve").disabled = !modeLocked;
   $("#clear-all-points").disabled = state.path.length === 0;
-  $("#save-series").disabled = Boolean(state.computeBusy) || state.traceStale || (!state.path.length && !state.series.length);
+  $("#save-series").disabled = Boolean(state.computeBusy) || state.traceStale || (!state.path.length && (manual || !state.series.length));
   $("#add-exclusion").disabled = !state.plotRect;
   $("#exclude-trace").disabled = !state.plotRect;
   $("#undo-exclusion").disabled = state.exclusions.length === 0;
@@ -12818,6 +13311,8 @@ function updateUi() {
     ? (state.editingSeriesId ? "更新当前曲线 · 准备下一条" : "保存当前曲线 · 准备下一条")
     : "开始下一条曲线";
   const exportCurves = curvesForExport();
+  $("#manual-export-help").hidden = !exportCurves.some(curve => curve.parameters?.extractionMode === "manual");
+  $("#export-density").disabled = exportCurves.length > 0 && exportCurves.every(curve => curve.parameters?.extractionMode === "manual");
   const exportCalibrationErrors = exportCurves.flatMap(curveCalibrationErrors);
   const staleSavedCurve = exportCurves.find((curve) => curve.traceStale);
   const outdated = Boolean(state.computeBusy) || state.traceStale || Boolean(staleSavedCurve);
@@ -12880,7 +13375,9 @@ function updateUi() {
   }
   const qualityElement = $("#quality-status");
   qualityElement.className = "quality-status empty";
-  if (state.path.length) {
+  if (manual && state.path.length) {
+    qualityElement.textContent = "手动取点：请对照原图复核位置";
+  } else if (state.path.length) {
     const quality = assessPathQuality(state.path, state.plotRect);
     qualityElement.className = `quality-status ${quality.grade}`;
     const lead = `质量 ${quality.score}/100`;
@@ -12890,9 +13387,12 @@ function updateUi() {
   } else if (state.editingSeriesId) {
     qualityElement.textContent = "当前编辑曲线没有数据点 · 可重新追踪，或重置以恢复已保存数据";
   } else if (state.series.length) {
-    const scores = state.series.map((series) => assessPathQuality(series.path, state.plotRect).score);
-    qualityElement.className = `quality-status ${Math.min(...scores) >= 85 ? "good" : Math.min(...scores) >= 65 ? "review" : "poor"}`;
-    qualityElement.textContent = `已保存 ${scores.length} 条曲线 · 最低质量分 ${Math.min(...scores)}/100`;
+    const scores = state.series.filter(series => series.parameters?.extractionMode !== "manual")
+      .map(series => assessPathQuality(series.path, state.plotRect).score);
+    if (scores.length) qualityElement.className = `quality-status ${Math.min(...scores) >= 85 ? "good" : Math.min(...scores) >= 65 ? "review" : "poor"}`;
+    qualityElement.textContent = scores.length
+      ? `已保存 ${state.series.length} 条曲线 · 最低质量分 ${Math.min(...scores)}/100`
+      : "手动取点：请对照原图复核位置";
   } else {
     qualityElement.textContent = "等待曲线路径";
   }
@@ -12922,13 +13422,21 @@ function setZoom(percent) {
 }
 
 function fitZoom() {
+  fitToWorkspace = true;
   const displayImage = currentDisplayImage();
-  if (!displayImage) return;
+  if (!displayImage || !scroller.clientWidth || !scroller.clientHeight) return;
   const availableWidth = scroller.clientWidth - 70;
   const availableHeight = scroller.clientHeight - 70;
-  const fit = Math.min(1.5, availableWidth / canvas.width, availableHeight / canvas.height);
+  const fit = Math.min(2, availableWidth / canvas.width, availableHeight / canvas.height);
   setZoom(Math.max(20, Math.floor(fit * 100)));
 }
+
+// A hidden workspace has no usable dimensions. Observe its actual layout
+// so first reveal and window resizing fit the image, but never undo manual zoom.
+let fitToWorkspace = true;
+new ResizeObserver(() => {
+  if (fitToWorkspace && scroller.clientWidth && scroller.clientHeight) fitZoom();
+}).observe(scroller);
 
 function isPlainRecord(value) {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -13215,6 +13723,7 @@ function applyProject(project) {
     };
   };
   const restoredActive = activeCurve ? restoreCurve(activeCurve, "active") : null;
+  $("#extraction-mode").value = restoredActive?.parameters?.extractionMode === "manual" ? "manual" : "auto";
   state.seed = restoredActive?.seed ?? null;
   state.seedColor = restoredActive?.seedColor ?? null;
   state.anchors = restoredActive?.anchors ?? [];
@@ -13268,7 +13777,8 @@ function applyProject(project) {
   $("#path-refinement").value = activeCurve?.parameters?.refinementMode ?? "full";
   $("#trace-corridor-mode").value = restoredActive?.parameters?.corridorMode ?? "strict";
   $("#trace-corridor-width").value = String(activeCurve?.parameters?.corridorWidth ?? 24);
-  $("#trace-point-count").value = String(state.path.length || normalizeTracePointCount(activeCurve?.parameters?.pointCount));
+  $("#trace-point-count").value = manualPicking() ? $("#trace-point-count").defaultValue
+    : String(state.path.length || normalizeTracePointCount(activeCurve?.parameters?.pointCount));
   state.magnifierPoint = { x: canvas.width / 2, y: canvas.height / 2 };
   syncRangeOutputs();
   updateUi();
@@ -13416,13 +13926,13 @@ function importTransferredRasterImages(files, options = {}) {
 }
 
 function retraceIfReady(options) {
-  if (!state.seedColor || !state.plotRect || state.anchors.length < minimumTraceAnchorCount()) return false;
+  if (manualPicking() || !state.seedColor || !state.plotRect || state.anchors.length < minimumTraceAnchorCount()) return false;
   void traceCurrentCurve(options);
   return true;
 }
 
 async function traceCurrentCurve({ silent = false, refreshHistory = true } = {}) {
-  if (state.rotationPreviewActive || !state.imageData || !state.plotRect || !state.anchors.length || !state.seedColor) return false;
+  if (manualPicking() || state.rotationPreviewActive || !state.imageData || !state.plotRect || !state.anchors.length || !state.seedColor) return false;
   const taskId = ++traceTaskSequence;
   const seedAnchorId = state.seed?.anchorId;
   state.ambiguityResolutionTarget = null;
@@ -13447,6 +13957,7 @@ async function traceCurrentCurve({ silent = false, refreshHistory = true } = {})
     const outputOptions = {
       inclusionMask, width: canvas.width, height: canvas.height, rect: state.plotRect,
       parameters: activeSamplingParameters(), count: activeTracePointCount(),
+      requireCurveSegment: true,
     };
     const inputGuides = state.anchors.map((point) => ({ ...point }));
     const requestedParameters = { ...activeTraceParameters() };
@@ -13632,7 +14143,7 @@ function updateCursorReadout(point) {
 function clearActiveCurve({ keepLabel = false, keepTargetStyle = false } = {}) {
   state.traceStale = false;
   state.traceError = null;
-  $("#trace-corridor-mode").value = "strict";
+  $("#trace-corridor-mode").value = "local";
   targetSelectionSequence += 1;
   traceTaskSequence += 1;
   state.computeBusy = null;
@@ -13766,7 +14277,7 @@ function availableColorSuggestions() {
 function syncColorSuggestionUi() {
   const panel = $("#color-suggestions");
   const list = $("#color-suggestion-list");
-  const suggestions = state.seedColor ? [] : availableColorSuggestions();
+  const suggestions = manualPicking() || state.seedColor ? [] : availableColorSuggestions();
   panel.hidden = suggestions.length === 0;
   list.replaceChildren(...suggestions.map((suggestion, index) => {
     const button = document.createElement("button");
@@ -13785,7 +14296,7 @@ function syncColorSuggestionUi() {
 }
 
 async function scanColorSuggestions() {
-  if (!state.imageData || !state.plotRect) return [];
+  if (manualPicking() || !state.imageData || !state.plotRect) return [];
   const scanId = ++colorDiscoverySequence;
   const plotRect = { ...state.plotRect };
   await new Promise((resolve) => window.requestAnimationFrame(resolve));
@@ -13843,7 +14354,8 @@ function acceptExclusionSuggestions({ all = false } = {}) {
 }
 
 function addDataPoint(point) {
-  if (state.traceStale || state.rotationPreviewActive || !state.seedColor || !pointInsidePlot(point)) return false;
+  const manual = manualPicking();
+  if (state.traceStale || state.rotationPreviewActive || (!manual && !state.seedColor) || !pointInsidePlot(point)) return false;
   const dataPoint = createDataPoint({
     x: point.x,
     y: point.y,
@@ -13852,23 +14364,25 @@ function addDataPoint(point) {
     candidateCount: 1,
     thickness: 1,
     userEdited: true,
-    marker: $("#target-style").value === "markers",
+    marker: !manual && $("#target-style").value === "markers",
   }, "manual");
   state.rawPath = [];
-  if (state.traceOrientation === "parametric" && state.path.length >= 2) {
+  if (!manual && state.traceOrientation === "parametric" && state.path.length >= 2) {
     const segmentIndex = nearestParametricSegmentIndex(state.path, dataPoint);
     state.path.splice(segmentIndex + 1, 0, dataPoint);
   } else {
     state.path.push(dataPoint);
   }
   sortDataPoints();
+  state.selectedCalibrationKey = null;
   state.selectedPointId = dataPoint.pointId;
   state.hoveredPointId = dataPoint.pointId;
   state.pointHoverSource = "canvas";
   syncPointCountInput();
+  if (manual) canvas.focus({ preventScroll: true });
   updateUi();
   draw();
-  showToast(`已新增数据点；当前共 ${state.path.length} 点`);
+  if (!manual) showToast(`已新增数据点；当前共 ${state.path.length} 点`);
   commitHistory("新增数据点");
   return true;
 }
@@ -13965,11 +14479,12 @@ function clearAllDataPoints() {
   state.draggedPointId = null;
   updateUi();
   draw();
-  showToast(`已清空当前曲线的 ${removedCount} 个数据点；可重新自动追踪`);
+  showToast(manualPicking() ? "已清空手动数据点，可继续取点或撤销" : `已清空当前曲线的 ${removedCount} 个数据点；可重新自动追踪`);
   commitHistory("清空当前曲线数据点");
 }
 
 async function selectTraceTarget(point) {
+  if (manualPicking()) return false;
   if (!state.imageData || !state.plotRect || !pointInsidePlot(point)) {
     showToast("曲线种子需要位于已框选的绘图区内");
     return false;
@@ -14845,7 +15360,18 @@ function suggestPlotRect({ automatic = false } = {}) {
 }
 
 $("#auto-plot").addEventListener("click", () => suggestPlotRect());
-$("#pick-seed").addEventListener("click", () => setMode("seed"));
+$("#extraction-mode").addEventListener("change", () => {
+  // An empty curve can still have an armed seed/guide/Pen tool. Never let
+  // that tool consume the first manual click or an older scan install chips.
+  colorDiscoverySequence += 1;
+  state.colorSuggestions = [];
+  state.draftTraceCorridor = null;
+  setMode(null);
+  updateUi();
+  if (!manualPicking()) void scanColorSuggestions();
+  commitHistory("切换取点方式");
+});
+$("#pick-seed").addEventListener("click", () => { if (!manualPicking()) setMode("seed"); });
 $("#color-suggestion-list").addEventListener("click", (event) => {
   const button = event.target.closest("[data-color-suggestion]");
   if (!button || state.seedColor) return;
@@ -15152,7 +15678,7 @@ for (const selector of ["#noise-density", "#noise-window"]) {
 }
 
 $("#trace-point-count").addEventListener("change", (event) => {
-  if (state.computeBusy || state.traceStale) return;
+  if (manualPicking() || state.computeBusy || state.traceStale) return;
   const pointCount = normalizeTracePointCount(event.target.value);
   event.target.value = String(pointCount);
   if (state.path.length && state.path.length !== pointCount) {
@@ -15223,6 +15749,10 @@ $("#trace-curve").addEventListener("click", async () => {
   if (await traceCurrentCurve({ refreshHistory: false })) commitHistory("重新自动追踪");
 });
 $("#retry-trace").addEventListener("click", () => $("#trace-curve").click());
+$("#use-local-pen").addEventListener("click", () => {
+  $("#trace-corridor-mode").value = "local";
+  $("#trace-corridor-mode").dispatchEvent(new Event("change"));
+});
 $("#clear-curve").addEventListener("click", () => {
   clearActiveCurve({ keepTargetStyle: true });
   commitHistory("重置当前曲线");
@@ -15231,7 +15761,7 @@ $("#clear-curve").addEventListener("click", () => {
 $("#save-series").addEventListener("click", () => {
   if (state.computeBusy || state.traceStale) return;
   if (!state.path.length) {
-    if (!state.series.length) return;
+    if (manualPicking() || !state.series.length) return;
     clearActiveCurve();
     if (state.mode !== "seed") setMode("seed");
     showToast("已准备下一条曲线；请点击目标曲线取色");
@@ -15296,6 +15826,8 @@ $("#series-list").addEventListener("click", (event) => {
     state.editingSeriesId = id;
     $("#calibration-series-target").value = `series:${id}`;
     applyCalibrationSnapshot(curveCalibrationSnapshot(series));
+    $("#extraction-mode").value = series.parameters?.extractionMode === "manual" ? "manual" : "auto";
+    state.mode = null;
     state.path = createDataPath(series.path);
     state.reviewRegionIndex = 0;
     state.seedColor = series.seedColor;
@@ -15304,7 +15836,7 @@ $("#series-list").addEventListener("click", (event) => {
       : (series.seed ? [createGuideAnchor(series.seed)] : []);
     state.seed = state.anchors.find((anchor) => anchor.anchorId === series.seed?.anchorId)
       ?? state.anchors[0]
-      ?? state.path[0]
+      ?? (manualPicking() ? null : state.path[0])
       ?? null;
     state.rawPath = (series.rawPath ?? []).map((point) => ({ ...point }));
     state.traceStale = Boolean(series.traceStale);
@@ -15346,7 +15878,7 @@ $("#series-list").addEventListener("click", (event) => {
     $("#path-refinement").value = series.parameters?.refinementMode ?? "full";
     $("#trace-corridor-mode").value = series.parameters?.corridorMode ?? "local";
     $("#trace-corridor-width").value = String(series.parameters?.corridorWidth ?? 24);
-    $("#trace-point-count").value = String(state.path.length || normalizeTracePointCount(series.parameters?.pointCount));
+    if (!manualPicking()) $("#trace-point-count").value = String(state.path.length || normalizeTracePointCount(series.parameters?.pointCount));
     syncRangeOutputs();
     updateUi();
     draw();
@@ -15355,7 +15887,10 @@ $("#series-list").addEventListener("click", (event) => {
   }
 });
 
-$("#zoom-range").addEventListener("input", (event) => setZoom(event.target.value));
+$("#zoom-range").addEventListener("input", (event) => {
+  fitToWorkspace = false;
+  setZoom(event.target.value);
+});
 $("#zoom-fit").addEventListener("click", fitZoom);
 $("#undo-action").addEventListener("click", () => navigateHistory("undo"));
 $("#redo-action").addEventListener("click", () => navigateHistory("redo"));
@@ -15530,8 +16065,10 @@ $("#export-project").addEventListener("click", async () => {
   const qualityReport = curvesForExport().map((series) => ({
     id: series.id,
     label: series.label,
-    ...assessPathQuality(series.path, state.plotRect),
-    reviewRegions: findPathReviewRegions(series.path, state.plotRect),
+    ...(series.parameters?.extractionMode === "manual" ? { extractionMode: "manual", reviewRegions: [] } : {
+      ...assessPathQuality(series.path, state.plotRect),
+      reviewRegions: findPathReviewRegions(series.path, state.plotRect),
+    }),
   }));
   const project = {
     schemaVersion: 8,
@@ -15579,7 +16116,7 @@ $("#export-project").addEventListener("click", async () => {
       calibration: currentCalibrationSnapshot(),
       calibrationBeforeSeriesEdit: state.calibrationBeforeSeriesEdit,
     },
-    extractor: { name: "SciDigitizer", version: "0.20.0-preview.3.23", engine: "parametric-orientation-adaptive-bilingual-occlusion-pattern-gap-ensemble-risk-ranked-review-low-friction-import-responsive-worker-guided-color-centerline-multicurve-core" },
+    extractor: { name: "SciDigitizer", version: "0.21.0", engine: "parametric-orientation-adaptive-bilingual-occlusion-pattern-gap-ensemble-risk-ranked-review-low-friction-import-responsive-worker-guided-color-centerline-multicurve-core" },
   };
   const saved = await downloadBlob(`${JSON.stringify(project, null, 2)}\n`, "application/json", `${baseName()}-project.json`);
   if (saved) showToast("项目文件已保存，可恢复标定、参数和路径");

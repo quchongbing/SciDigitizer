@@ -1,4 +1,4 @@
-import { runComputeOperation } from "./compute-engine.js?v=0.20.0-preview.3.23";
+import { runComputeOperation } from "./compute-engine.js?v=0.21.0";
 
 let image = null;
 let imageRevision = 0;

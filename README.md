@@ -7,9 +7,9 @@
 
 **[Open SciDigitizer online / 在线使用](https://quchongbing.github.io/SciDigitizer/)** · **[Desktop downloads / 桌面版下载](https://github.com/quchongbing/SciDigitizer/releases)** · **[Installation guide / 安装指南](docs/installation.md)**
 
-![Version](https://img.shields.io/badge/version-0.20.0--preview.3.24-1666d8)
+![Version](https://img.shields.io/badge/version-0.21.0-1666d8)
 ![Local](https://img.shields.io/badge/data-local--only-00a9a5)
-![Tests](https://img.shields.io/badge/tests-265%20passing-2f8f5b)
+![Tests](https://img.shields.io/badge/tests-290%20passing-2f8f5b)
 ![License](https://img.shields.io/badge/license-MIT-f0c040)
 
 SciDigitizer 从 PNG、JPEG 或 WebP 图像中提取曲线数据。通常只需选择曲线颜色；遇到同色分支、交叉或遮挡时，再添加少量引导点。图像和数据始终保留在浏览器本地。
@@ -53,12 +53,13 @@ SciDigitizer is a personal open-source project created by Chongbing Qu (瞿崇�
 - 无需安装：直接打开[在线版](https://quchongbing.github.io/SciDigitizer/)。
 - 桌面使用：从 [Releases](https://github.com/quchongbing/SciDigitizer/releases) 下载约 1.0–1.4 MiB 的对应系统版本，并按照[安装指南](docs/installation.md)操作。
 - 源码离线使用：保留下载或克隆目录的完整结构，直接双击根目录中的 `index.html`；无需启动服务器。
+- 本地工作台：运行 `npm run serve`，打开 `http://localhost:8000/`。点击「打开文件」或拖入文件，PDF 自动进入矢量工作区，PNG、JPEG、WebP 进入图片工作区；无需预选模式，提取后直接保存 CSV。首次缺少 PDF.js 时会按锁文件安装；安装后无需联网。双击 HTML 仍为纯图片模式。见 [PDF 使用说明](experiments/pdf-vector/README.md)。
 
 ### 最短使用流程
 
 1. 打开、拖入或粘贴图片，确认方向和绘图区。
 2. 输入 X/Y 已知刻度值，并点击图中对应刻度完成标定。通常每轴两点即可；需要复核精度时可增加参考点，黄色提示会指出拟合残差或疑似误点。
-3. 点击目标曲线取色，程序会立即追踪；也可直接点程序发现的候选色块，从可靠位置一键开始。
+3. 默认点击目标曲线取色后自动追踪。若要自己选点，在第 4 步将“取点方式”设为“手动取点”，再依次点击绘图区。每次只记录一个点，不需取色；CSV/TXT 保留点击顺序，不会插值。
 4. 需要排除图例或文字时，可在绘图区中点击扫描并复核橙色框；普通图片无需处理。多曲线重合或邻近时，用“Pen 曲线走廊”涂出目标的大致路径，可先画 Pen 再首次选择曲线。若曲线折返、横竖混合或穿过同色线，请涂完整路径，并在交叉和转弯前后添加至少 3 个引导点；添加顺序不限，程序会沿 Pen 路径自动整理。遮挡处可框选“遮挡 / 图例”。
 5. 若出现“智能消歧”，点击“定位并确认分支”，再在高亮候选中点击一次正确曲线；其他低置信度区域仍可拖动或编辑。
 6. 保存曲线；如下一条曲线使用平移后的 Y 轴，可重新标定，已保存曲线的坐标不会改变。最后导出数据。
@@ -98,12 +99,13 @@ SciDigitizer is a personal open-source project created by Chongbing Qu (瞿崇�
 - No installation: open the [browser edition](https://quchongbing.github.io/SciDigitizer/).
 - Desktop: download the approximately 1.0–1.4 MiB package for your system from [Releases](https://github.com/quchongbing/SciDigitizer/releases), then follow the [installation guide](docs/installation.md).
 - Offline source copy: keep the downloaded or cloned directory intact and double-click the root `index.html`; no server is required.
+- Local workbench: run `npm run serve` and open `http://localhost:8000/`. Choose **Open file** or drop a file: PDFs open in the vector workspace, PNG/JPEG/WebP files in the image workspace. No manual mode selection is required. Extract and save CSV. The pinned PDF.js dependency is installed on first use if needed; subsequent runs work offline. Double-clicking the HTML remains image-only.
 
 ### Short workflow
 
 1. Open, drop, or paste an image and confirm its orientation and plot area.
 2. Enter known X/Y tick values and click the matching ticks. Two references per axis are normally enough; add references when you want residual checks and misplaced-point warnings.
-3. Click a clear part of the target curve to sample its colour and trace it, or use a discovered colour chip to start from a reliable point in one click.
+3. Automatic tracing is the default: click a clear part of the curve or a suggested colour. To pick points yourself, choose **Manual picking** under **Extraction mode** in step 4, then click each point in the plot. CSV/TXT keeps those points in click order without interpolation.
 4. To exclude legends or text, request a scan under Plot area and review the orange boxes; ordinary images need no action. For overlapping or nearby curves, paint an approximate Pen corridor; you may paint before the first target pick. For a hairpin, mixed-direction curve, or same-colour crossing, paint the full route and add at least three guides around crossings and turns in any order; the app orders them along the Pen route. For an occlusion, mask the covering object.
 5. If Smart disambiguation appears, choose **Locate and confirm branch**, then click the correct highlighted candidate once. Drag or edit any remaining low-confidence points if needed.
 6. Save the curve. Recalibrate Y for a vertically offset series when needed; saved coordinates remain unchanged. Then export the data.
@@ -113,6 +115,8 @@ Smart disambiguation appears only for competing same-color branches or another h
 ---
 
 ## Development
+
+See [Publishing the static workbench](docs/publishing.md) for the GitHub Pages build and deployment checks.
 
 ```bash
 npm run serve

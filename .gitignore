@@ -8,6 +8,7 @@ exports/
 benchmarks/generated/
 /bin/
 /build/desktop-web/
+/build/pages/
 /build/neutralino-update/
 /dist-desktop/
 /.tmp/

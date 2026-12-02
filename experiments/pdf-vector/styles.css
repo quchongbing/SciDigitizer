@@ -1,0 +1,80 @@
+[hidden]{display:none!important}
+body{min-width:0}
+body.pdf-embedded .pdf-topbar{display:none}
+body.pdf-embedded .pdf-shell{height:100dvh}
+.pdf-shell{grid-template-columns:340px minmax(0,1fr) 235px}
+.pdf-topbar .pdf-back{color:white}
+.pdf-workspace{grid-template-rows:auto auto minmax(0,1fr)}
+.pdf-toolbar{padding:10px 14px;justify-content:flex-start;flex-wrap:wrap;gap:8px;font-size:13px}
+.page-group,#page-form,.actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#page{width:4.4em;padding:5px}
+#page-count{display:inline;margin:0;font-size:12px}
+.pdf-workspace button,.pdf-workspace select,.controls .actions button,.controls .actions select{
+  font:inherit;border:1px solid var(--line);border-radius:7px;padding:6px 8px;cursor:pointer
+}
+.pdf-workspace button:disabled,.controls button:disabled{cursor:default}
+.pdf-status-block{grid-row:2}
+.status{background:#f3f7fd;border-block:1px solid #e3e9f1;padding:8px 14px;margin:0;font-size:12px;color:#3d566d}
+.status.error{background:#fff3df;color:#754108}
+.viewport{grid-row:3;background:#e4ebf2;overflow:auto;min-height:0;padding:14px;overscroll-behavior:contain}
+.empty{padding:42px 12px;text-align:center;color:#51677e}
+.project-tools,#subplot-tools{margin-top:10px;font-size:12px}
+.project-tools summary{cursor:pointer}
+#subplot-list,#subplot-name{box-sizing:border-box;font:inherit;color:inherit;background:white;border:1px solid var(--line);border-radius:6px;padding:6px 8px}
+#subplot-list{width:100%;margin:4px 0}
+#subplot-name{min-width:0;flex:1}
+.sheet{position:relative;margin:0 auto;background:white;box-shadow:0 2px 8px #16304730}
+.sheet canvas,.sheet svg{display:block;width:100%;height:100%;position:absolute;inset:0}
+.sheet svg{cursor:crosshair;touch-action:none}
+.sheet svg.pdf-tick-hover{cursor:grab}
+.sheet svg:has(#pdf-aim){cursor:none}
+.sheet svg:focus-visible{outline:2px solid #2782d5}
+.controls .panel-section{padding:14px 16px}
+.controls .section-heading{margin-bottom:9px}
+.controls .actions{font-size:12px}
+.pdf-extract-kind{display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px;color:#314e69}
+.pdf-extract-kind select{font:inherit;border:1px solid var(--line);border-radius:7px;padding:5px 7px;background:#fff;color:inherit}
+#exclude-legend[aria-pressed=true]{border-color:#de8d48;background:#fff4e8}
+#marker-tools{margin-bottom:5px}
+#filename{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:0}
+#candidates{margin:8px 0 0;padding:0;list-style:none;max-height:min(278px,36vh);overflow:auto}
+#candidates li{display:flex;align-items:center;justify-content:space-between;gap:4px;border-top:1px solid #e8eef4;padding:5px 2px;font-size:12px}
+#candidates li > label{min-width:0;line-height:1.45}
+#candidates li:hover,#candidates li:focus-within{background:#eaf4ff}
+.swatch{display:inline-block;width:18px;border-top:3px solid;margin:0 6px 2px}
+#candidates small{white-space:nowrap;color:#657e92}
+#calibration summary{cursor:pointer;align-items:center}
+#calibration summary strong{font-size:14px}
+#calibration summary small{display:block;font-size:11px;color:var(--muted);line-height:1.45;margin-top:3px}
+#calibration:not([open]) summary{margin-bottom:0}
+#calibration summary::after{content:"⌄";color:#5c768e;margin-left:auto}
+#calibration[open] summary::after{content:"⌃"}
+#start-calibration{margin-bottom:7px}
+.pdf-dual-toggle{display:inline-flex;align-items:center;gap:5px;font-size:12px}
+.axis-card#axis-yr{border-color:#a4cfc1}
+.pdf-toolbar .wheel-page-tip{font-size:11px;white-space:nowrap}
+.curve-name-editor{margin:0 0 10px}
+.curve-name-editor p{display:flex;justify-content:space-between;align-items:baseline;gap:4px;margin:0 0 5px;font-size:12px;font-weight:650}
+.curve-name-editor small{color:var(--muted);font-weight:400}
+#curve-names{max-height:172px;overflow:auto;display:grid;gap:5px}
+.curve-name-row{display:flex;align-items:center;gap:8px}
+.curve-name-entry{display:flex;flex:1;align-items:center;gap:8px;min-width:0}
+.curve-name-row select,#assign-axes-by-style{font-size:11px;border:1px solid var(--line);border-radius:5px;background:#f7fafe;color:#315474;padding:4px 6px}
+#assign-axes-by-style{display:block;margin:0 0 6px}
+.curve-name-badge{display:flex;align-items:center;flex:0 0 70px;color:#566d82;font-size:11px}
+.curve-name-badge .swatch{margin:0 6px 0 0}
+.curve-name-row input{min-width:0;width:100%;border:1px solid var(--line);border-radius:6px;padding:5px 7px;font-size:12px}
+.path-detail-export{margin-top:8px;color:var(--muted);font-size:12px}
+.path-detail-export summary{cursor:pointer}
+.path-detail-export button{margin-top:5px}
+.pdf-review{padding:12px;background:#f3f6fb;border-left:1px solid var(--line);overflow:auto}
+.pdf-magnifier{background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px}
+.pdf-magnifier-data{background:#f0f6fc;border-radius:6px;margin:0 0 8px;padding:6px 8px;color:#244c70;font-size:11px}
+.pdf-magnifier-data p{margin:0 0 3px;color:#566d82}
+.pdf-magnifier-data dl{margin:0;display:grid;gap:1px}
+.pdf-magnifier-data dl div{display:flex;justify-content:space-between;gap:8px}
+.pdf-magnifier-data dd{margin:0;font-variant-numeric:tabular-nums;font-weight:650}
+.visually-hidden{position:absolute;width:1px;height:1px;padding:0;clip-path:inset(50%);overflow:hidden}
+label[for=pdf]:has(+ #pdf:focus-visible){outline:2px solid #1882ca;outline-offset:2px}
+@media(max-width:1080px){.pdf-shell{grid-template-columns:295px minmax(0,1fr)}.pdf-review{display:none}}
+@media(max-width:720px){.pdf-shell,body.pdf-embedded .pdf-shell{height:auto;grid-template-columns:minmax(0,1fr)}.pdf-workspace{grid-row:1;height:64dvh;min-height:320px}.controls{overflow:visible}}

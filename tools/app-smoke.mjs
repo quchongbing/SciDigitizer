@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 const debuggingPort = process.env.CHROME_DEBUG_PORT ?? "9222";
 const appOrigin = process.env.SCIDITIZER_ORIGIN ?? "http://127.0.0.1:8000";
-const appUrl = process.env.SCIDITIZER_URL ?? `${appOrigin}/`;
+const appUrl = process.env.SCIDITIZER_URL ?? `${appOrigin}/?workspace=image`;
 const expectedComputeMode = appUrl.startsWith("file:") ? "synchronous" : "worker";
 const target = await fetch(
   `http://127.0.0.1:${debuggingPort}/json/new?${encodeURIComponent(appUrl)}`,
@@ -200,6 +200,242 @@ await command("Emulation.setDeviceMetricsOverride", {
   mobile: false,
 });
 await waitFor("document.querySelector('#source-meta').textContent.includes('578 × 450')");
+// One click, then a partial strict Pen that does not include that click.
+// A seed alone is not a successful curve and must not destroy the previous
+// result or reduce the requested sampling density for the next retry.
+await evaluate(`(() => {
+  document.querySelector('#x-value-1').value='0'; document.querySelector('#x-value-2').value='8';
+  document.querySelector('#y-value-1').value='7'; document.querySelector('#y-value-2').value='1';
+  document.querySelector('#calibration-snap').checked=false;
+  const scope=document.querySelector('#trace-corridor-mode'); scope.value='strict'; scope.dispatchEvent(new Event('change'));
+})()`);
+await clickAtNaturalPoint('#pick-x-1',75,324);
+await clickAtNaturalPoint('#pick-x-2',546,324);
+await clickAtNaturalPoint('#pick-y-1',75,31);
+await clickAtNaturalPoint('#pick-y-2',75,324);
+await clickAtNaturalPoint('#pick-seed',134,132);
+await waitForComputeIdle();
+const beforeBluePen = JSON.parse(await downloadText('#export-project')).activeCurve;
+await evaluate(`(() => {
+  document.querySelector('#trace-assist-tools').open=true;
+  document.querySelector('#draw-trace-corridor').click();
+})()`);
+await paintNaturalRoute([[240,193],[276,211],[310,229],[340,247]]);
+await waitForComputeIdle();
+const afterPartialBluePen = JSON.parse(await downloadText('#export-project')).activeCurve;
+console.log('Blue partial strict Pen retry:',JSON.stringify({
+  stale:afterPartialBluePen.traceStale,points:afterPartialBluePen.path.length,
+  requested:await evaluate("document.querySelector('#trace-point-count').value"),
+  error:await evaluate("document.querySelector('#trace-error-message').textContent"),
+}));
+assert.equal(afterPartialBluePen.traceStale,true,'a lone outside seed was accepted as a curve');
+assert.deepEqual(afterPartialBluePen.path,beforeBluePen.path,'failed Pen retrace replaced the previous result');
+assert.equal(await evaluate("document.querySelector('#trace-point-count').value"),'100');
+assert.match(await evaluate("document.querySelector('#trace-error-message').textContent"),/outside the Pen.*Local assistance/i);
+assert.equal(await evaluate("document.querySelector('#use-local-pen').hidden"),false);
+await evaluate("document.querySelector('#use-local-pen').click()");
+await waitForComputeIdle();
+const localRecovery = JSON.parse(await downloadText('#export-project')).activeCurve;
+assert.equal(localRecovery.parameters.corridorMode,'local');
+assert.equal(localRecovery.traceStale,false);
+assert.equal(localRecovery.path.length,100);
+assert.deepEqual(localRecovery.anchors,beforeBluePen.anchors,'scope recovery moved the target click');
+assert.equal(await evaluate("document.querySelector('#use-local-pen').hidden"),true);
+// Explicit strict choice still requires the complete route.
+await evaluate("document.querySelector('#trace-corridor-mode').value='strict'; document.querySelector('#trace-corridor-mode').dispatchEvent(new Event('change'))");
+await waitForComputeIdle();
+// Finish painting the same route, without touching the original guide/count.
+await paintNaturalRoute([[78,110],[100,115],[134,132],[180,160],[240,193],[276,211],
+  [310,229],[340,247],[370,259],[430,282],[500,301],[548,313]]);
+await waitForComputeIdle();
+const recoveredBluePen = JSON.parse(await downloadText('#export-project')).activeCurve;
+assert.equal(recoveredBluePen.traceStale,false);
+assert.equal(recoveredBluePen.path.length,100,'retry inherited an accidental 1–2 point density');
+assert.ok(recoveredBluePen.rawPath.at(-1).x>=540);
+console.log('Blue full Pen recovered:',JSON.stringify({points:recoveredBluePen.path.length,
+  end:recoveredBluePen.rawPath.at(-1).x,stale:recoveredBluePen.traceStale}));
+// Reported partial-repair workflow: the left target click is deliberately NOT
+// painted. The default must repair only the hidden right tail, not reject A1
+// or follow the exposed dashed branch. Real Canvas brushes have round caps.
+const lateBluePenResults = [];
+for (const penWidth of [12,24,40]) {
+  await command('Page.navigate',{url:appUrl});
+  await waitFor("document.querySelector('#source-meta')?.textContent.includes('578 × 450')");
+  assert.equal(await evaluate("document.querySelector('#trace-corridor-mode').value"),'local');
+  await evaluate(`(() => {
+    document.querySelector('#x-value-1').value='0'; document.querySelector('#x-value-2').value='8';
+    document.querySelector('#y-value-1').value='7'; document.querySelector('#y-value-2').value='1';
+    document.querySelector('#calibration-snap').checked=false;
+  })()`);
+  await clickAtNaturalPoint('#pick-x-1',75,324);
+  await clickAtNaturalPoint('#pick-x-2',546,324);
+  await clickAtNaturalPoint('#pick-y-1',75,31);
+  await clickAtNaturalPoint('#pick-y-2',75,324);
+  await clickAtNaturalPoint('#pick-seed',134,132);
+  await waitForComputeIdle();
+  const before = JSON.parse(await downloadText('#export-project')).activeCurve;
+  await evaluate(`(() => {
+    document.querySelector('#trace-assist-tools').open=true;
+    const brush=document.querySelector('#trace-corridor-width'); brush.value=${penWidth}; brush.dispatchEvent(new Event('input'));
+    document.querySelector('#draw-trace-corridor').click();
+  })()`);
+  await paintNaturalRoute([[380,268],[420,282],[470,299],[510,310],[548,313]]);
+  await waitForComputeIdle();
+  const curve = JSON.parse(await downloadText('#export-project')).activeCurve;
+  const diagnostic = {penWidth,scope:curve.parameters.corridorMode,stale:curve.traceStale,
+    points:curve.path.length,end:curve.rawPath.at(-1)?.x,
+    error:await evaluate("document.querySelector('#trace-error-message').textContent")};
+  console.log('Late blue Pen repair:',JSON.stringify(diagnostic));
+  assert.equal(curve.traceStale,false,JSON.stringify(diagnostic));
+  assert.equal(curve.parameters.corridorMode,'local');
+  assert.equal(curve.path.length,100);
+  assert.deepEqual(curve.anchors,before.anchors);
+  assert.ok(curve.rawPath.at(-1).x>=540,JSON.stringify(diagnostic));
+  for (const [x,y] of [[100,115],[180,160],[276,211],[340,243],[430,285.5],[530,311.5]]) {
+    const nearest=curve.rawPath.reduce((a,b)=>Math.abs(a.x-x)<Math.abs(b.x-x)?a:b);
+    assert.ok(Math.abs(nearest.y-y)<=3,`late blue ${penWidth}px at ${x}: ${nearest.y}`);
+    if(x>400) assert.ok(nearest.penInferred && !nearest.observed,'hidden paint must not be labelled observed');
+  }
+  assert.equal(await evaluate("document.querySelector('#export-csv').disabled"),false);
+  lateBluePenResults.push(diagnostic);
+}
+// Too narrow and offset to reach the ink: do not present the surviving left
+// prefix as a successful repair or erase its previous points. Repainting with
+// overlap must recover using the same click and output budget.
+await command('Page.navigate',{url:appUrl});
+await waitFor("document.querySelector('#source-meta')?.textContent.includes('578 × 450')");
+await clickAtNaturalPoint('#pick-seed',134,132);
+await waitForComputeIdle();
+const beforeMissedPen = JSON.parse(await downloadText('#export-project')).activeCurve;
+await evaluate(`(() => {
+  document.querySelector('#trace-assist-tools').open=true;
+  const brush=document.querySelector('#trace-corridor-width'); brush.value=12; brush.dispatchEvent(new Event('input'));
+  document.querySelector('#draw-trace-corridor').click();
+})()`);
+await paintNaturalRoute([[380,276],[420,290],[470,307],[510,318],[548,321]]);
+await waitForComputeIdle();
+const missedPen = JSON.parse(await downloadText('#export-project')).activeCurve;
+assert.equal(missedPen.traceStale,true,'a missed painted section was silently ignored');
+assert.deepEqual(missedPen.path,beforeMissedPen.path);
+assert.deepEqual(missedPen.anchors,beforeMissedPen.anchors);
+assert.equal(await evaluate("document.querySelector('#trace-point-count').value"),'100');
+assert.match(await evaluate("document.querySelector('#trace-error-message').textContent"),/could not reach the painted section/i);
+await evaluate("document.querySelector('#clear-trace-corridor').click()");
+await waitForComputeIdle();
+await evaluate("if(!document.querySelector('#draw-trace-corridor').classList.contains('active')) document.querySelector('#draw-trace-corridor').click()");
+await paintNaturalRoute([[360,253],[380,268],[420,282],[470,299],[510,310],[548,313]]);
+await waitForComputeIdle();
+const correctedMissedPen = JSON.parse(await downloadText('#export-project')).activeCurve;
+assert.equal(correctedMissedPen.traceStale,false);
+assert.equal(correctedMissedPen.path.length,100);
+assert.deepEqual(correctedMissedPen.anchors,beforeMissedPen.anchors);
+assert.ok(correctedMissedPen.rawPath.at(-1).x>=540);
+console.log('Missed local Pen: rejected, previous data retained, overlapping repaint recovered');
+const bluePenResults = [];
+const bluePenFixtures = [
+  { name:'solid', seed:[134,132],
+    route:[[78,110],[100,115],[134,132],[180,160],[240,193],[276,211],
+      [310,229],[340,247],[370,259],[430,282],[500,301],[548,313]],
+    checks:[[100,115],[180,160],[276,211],[340,243],[430,282],[530,309]],
+  },
+  { name:'dashed', seed:[140,153.5],
+    route:[[78,140],[95,147],[130,151],[160,166],[200,185],[240,209],
+      [260,225],[280,238],[320,265],[354,284],[430,321],[500,343],[548,354]],
+    checks:[[100,143],[170,169],[240,209],[280,238],[340,277],[430,321],[530,352]],
+  },
+];
+// No manual line-type override or endpoint guides. Exercise painting before
+// and after the first target pick, both scopes and actual Canvas brush widths.
+for (const fixture of bluePenFixtures) for (const scope of ['strict','local']) for (const penWidth of [12,24]) {
+  await command('Page.navigate',{url:appUrl});
+  await waitFor("document.querySelector('#source-meta')?.textContent.includes('578 × 450')");
+  await evaluate(`(() => {
+    document.querySelector('#x-value-1').value='0'; document.querySelector('#x-value-2').value='8';
+    document.querySelector('#y-value-1').value='7'; document.querySelector('#y-value-2').value='1';
+    document.querySelector('#calibration-snap').checked=false;
+  })()`);
+  await clickAtNaturalPoint('#pick-x-1',75,324);
+  await clickAtNaturalPoint('#pick-x-2',546,324);
+  await clickAtNaturalPoint('#pick-y-1',75,31);
+  await clickAtNaturalPoint('#pick-y-2',75,324);
+  const paintFirst=penWidth===12;
+  if (!paintFirst) { await clickAtNaturalPoint('#pick-seed',...fixture.seed); await waitForComputeIdle(); }
+  await evaluate(`(() => {
+    const section=document.querySelector('[data-panel-step="trace"]');
+    if(section.classList.contains('is-collapsed')) section.querySelector('.section-heading').click();
+    document.querySelector('#trace-assist-tools').open=true;
+    const scope=document.querySelector('#trace-corridor-mode'); scope.value=${JSON.stringify(scope)}; scope.dispatchEvent(new Event('change'));
+    const brush=document.querySelector('#trace-corridor-width'); brush.value=${penWidth}; brush.dispatchEvent(new Event('input'));
+    document.querySelector('#draw-trace-corridor').click();
+  })()`);
+  await paintNaturalRoute(fixture.route);
+  if (paintFirst) await clickAtNaturalPoint('#pick-seed',...fixture.seed);
+  await waitForComputeIdle();
+  const curve=JSON.parse(await downloadText('#export-project')).activeCurve;
+  const span=curve.rawPath.length ? Math.max(...curve.rawPath.map(p=>p.x))-Math.min(...curve.rawPath.map(p=>p.x)) : 0;
+  const diagnostic={name:fixture.name,scope,penWidth,paintFirst,points:curve.path.length,span,
+    stale:curve.traceStale,error:await evaluate("document.querySelector('#trace-error-message').textContent")};
+  console.log('Blue Pen mouse workflow:',JSON.stringify(diagnostic));
+  assert.equal(curve.traceStale,false,JSON.stringify(diagnostic));
+  assert.equal(curve.anchors.length,1);
+  assert.equal(curve.path.length,100);
+  assert.ok(span>=450,JSON.stringify(diagnostic));
+  for (const [x,y] of fixture.checks) {
+    const nearest=curve.rawPath.reduce((a,b)=>Math.abs(a.x-x)<Math.abs(b.x-x)?a:b);
+    assert.ok(Math.abs(nearest.y-y)<=3,`blue ${fixture.name}/${scope}/${penWidth}px branch error at ${x}: ${nearest.y}`);
+  }
+  assert.equal(await evaluate("document.querySelector('#export-csv').disabled"),false);
+  bluePenResults.push(diagnostic);
+}
+// Reported workflow: select the red solid curve, THEN paint the complete
+// corridor without adding endpoint guides. Use real Canvas mouse strokes.
+const fullRedPenResults = [];
+for (const scope of ['strict', 'local']) for (const penWidth of [12, 24, 40]) {
+  await command("Page.navigate", { url: appUrl });
+  await waitFor("document.querySelector('#source-meta')?.textContent.includes('578 × 450')");
+  await evaluate(`(() => {
+    document.querySelector('#x-value-1').value='0'; document.querySelector('#x-value-2').value='8';
+    document.querySelector('#y-value-1').value='7'; document.querySelector('#y-value-2').value='1';
+    document.querySelector('#calibration-snap').checked=false;
+  })()`);
+  await clickAtNaturalPoint('#pick-x-1',75,324);
+  await clickAtNaturalPoint('#pick-x-2',546,324);
+  await clickAtNaturalPoint('#pick-y-1',75,31);
+  await clickAtNaturalPoint('#pick-y-2',75,324);
+  await clickAtNaturalPoint('#pick-seed',170,204);
+  await waitForComputeIdle();
+  await evaluate(`(() => {
+    const section=document.querySelector('[data-panel-step="trace"]');
+    if(section.classList.contains('is-collapsed')) section.querySelector('.section-heading').click();
+    document.querySelector('#trace-assist-tools').open=true;
+    const scope=document.querySelector('#trace-corridor-mode'); scope.value=${JSON.stringify(scope)}; scope.dispatchEvent(new Event('change'));
+    const brush=document.querySelector('#trace-corridor-width'); brush.value=${penWidth}; brush.dispatchEvent(new Event('input'));
+    document.querySelector('#draw-trace-corridor').click();
+  })()`);
+  await paintNaturalRoute([[78,203],[100,203],[150,205],[170,204],[209,199],[250,197],
+    [280,208],[310,222],[340,239],[370,253],[430,275],[500,300],[548,313]]);
+  await waitForComputeIdle();
+  const project = JSON.parse(await downloadText('#export-project'));
+  const curve=project.activeCurve;
+  const span=curve.rawPath.length ? Math.max(...curve.rawPath.map(p=>p.x))-Math.min(...curve.rawPath.map(p=>p.x)) : 0;
+  const diagnostic={scope,penWidth,span,points:curve.path.length,stale:curve.traceStale,
+    error:await evaluate("document.querySelector('#trace-error-message').textContent")};
+  console.log('Full red Pen mouse workflow:',JSON.stringify(diagnostic));
+  assert.equal(curve.traceStale,false,JSON.stringify(diagnostic));
+  assert.equal(curve.anchors.length,1);
+  assert.equal(curve.path.length,100);
+  assert.ok(span>=450,`one-guide full Pen stopped at the occlusion: ${JSON.stringify(diagnostic)}`);
+  for (const [x,y] of [[100,203],[170,204],[250,197],[310,222],[340,239],[430,275],[540,312]]) {
+    const nearest=curve.rawPath.reduce((a,b)=>Math.abs(a.x-x)<Math.abs(b.x-x)?a:b);
+    assert.ok(Math.abs(nearest.y-y)<=3,`red Pen ${scope}/${penWidth}px switched branches at x=${x}: ${nearest.y}`);
+  }
+  assert.ok(curve.path.some(p=>p.penInferred && !p.observed && p.x>400),
+    'the hidden red tail must be an estimate, not a measured pixel');
+  assert.equal(await evaluate("document.querySelector('#export-csv').disabled"),false);
+  fullRedPenResults.push(diagnostic);
+}
+await command("Page.navigate", { url: appUrl });
+await waitFor("document.querySelector('#source-meta').textContent.includes('578 × 450')");
 const canvasLayers = await evaluate(`(() => {
   const imageCanvas = document.querySelector('#plot-image-canvas');
   const overlayCanvas = document.querySelector('#plot-canvas');
@@ -260,7 +496,9 @@ assert.equal(interactiveRenderAudit.imageDraws, 0, "pointer movement must not re
 assert.equal(interactiveRenderAudit.overlayImageDraws, 0, "the overlay must remain transparent over the stable image layer");
 assert.equal(interactiveRenderAudit.overlayClears, 1, "pointer movement should be coalesced into one animation-frame draw");
 assert.equal(await evaluate("document.querySelectorAll('[data-language]').length"), 2);
-await waitFor("document.documentElement.lang === 'en' && document.querySelector('.panel-section h2').textContent === 'Choose image'");
+const localPdf = await evaluate("!!document.querySelector('[data-local-pdf]')");
+const importHeading = localPdf ? ["Import files","导入文件"] : ["Choose image","选择图像"];
+await waitFor(`document.documentElement.lang === 'en' && document.querySelector('.panel-section h2').textContent === ${JSON.stringify(importHeading[0])}`);
 assert.equal(await evaluate("document.querySelector('[data-language=\"en\"]').getAttribute('aria-pressed')"), "true");
 assert.equal(await evaluate("document.querySelector('.privacy-pill').textContent.trim()"), "Local processing · images never leave your device");
 assert.equal(await evaluate("document.querySelector('.creator-credit').textContent.trim()"), "Created by Chongbing Qu（瞿崇兵）");
@@ -268,7 +506,7 @@ assert.equal(await evaluate("document.querySelector('#pick-seed').textContent"),
 assert.equal(await evaluate("document.querySelector('#restart-session').textContent"), "Start fresh");
 assert.equal(
   await evaluate("document.querySelector('.image-import-hint').textContent"),
-  "You can also drop a PNG, JPEG, or WebP anywhere, or paste a screenshot",
+  localPdf ? "Drop a PDF or image here, or paste a screenshot." : "You can also drop a PNG, JPEG, or WebP anywhere, or paste a screenshot",
 );
 assert.equal(await evaluate("document.querySelector('#trace-refinement-tools').hidden"), true);
 assert.equal(await evaluate("document.querySelector('#trace-output-options').hidden"), true);
@@ -297,11 +535,11 @@ if (process.env.ENGLISH_SCREENSHOT_PATH) {
   writeFileSync(process.env.ENGLISH_SCREENSHOT_PATH, Buffer.from(screenshot.data, "base64"));
 }
 await evaluate("document.querySelector('[data-language=\"zh\"]').click()");
-await waitFor("document.documentElement.lang === 'zh-CN' && document.querySelector('.panel-section h2').textContent === '选择图像'");
+await waitFor(`document.documentElement.lang === 'zh-CN' && document.querySelector('.panel-section h2').textContent === ${JSON.stringify(importHeading[1])}`);
 assert.equal(await evaluate("localStorage.getItem('scidigitizer:language:v1')"), "zh");
 await command("Page.navigate", { url: appUrl });
 await waitFor("document.documentElement.lang === 'zh-CN' && document.querySelector('#source-meta')?.textContent.includes('578 × 450')");
-assert.equal(await evaluate("document.querySelector('.panel-section h2').textContent"), "选择图像");
+await waitFor(`document.querySelector('.panel-section h2').textContent === ${JSON.stringify(importHeading[1])}`);
 assert.equal(await evaluate("document.querySelector('.creator-credit').textContent.trim()"), "作者 Chongbing Qu（瞿崇兵）");
 assert.equal(await evaluate("document.querySelector('#trace-point-count').value"), "100");
 assert.equal(await evaluate("document.querySelector('#export-density').value"), "curve");
@@ -675,7 +913,7 @@ assert.ok(Math.abs(pointAfterFineArrow.y - pointBeforeArrow.y + 0.1) < 1e-8);
 await pressArrow("ArrowLeft");
 await pressArrow("ArrowDown", { shift: true });
 
-assert.equal(await evaluate("document.querySelector('#trace-corridor-mode').value"),'strict');
+assert.equal(await evaluate("document.querySelector('#trace-corridor-mode').value"),'local');
 await evaluate("document.querySelector('#trace-corridor-mode').value='local'; document.querySelector('#trace-corridor-mode').dispatchEvent(new Event('change'))");
 await waitForComputeIdle();
 await evaluate("document.querySelector('#draw-trace-corridor').click()");
@@ -812,7 +1050,7 @@ const exportedProject = await evaluate(`(async () => {
 })()`);
 const parsedProject = JSON.parse(exportedProject);
 assert.equal(parsedProject.schemaVersion, 8);
-assert.equal(parsedProject.extractor.version, "0.20.0-preview.3.23");
+assert.equal(parsedProject.extractor.version, JSON.parse(readFileSync(new URL("../package.json", import.meta.url))).version);
 assert.equal("calibrationSuggestion" in parsedProject, false);
 assert.deepEqual(parsedProject.calibrationReferenceCounts, { x: 2, y: 2 });
 assert.equal(parsedProject.calibrationSnapEnabled, true);
@@ -1168,7 +1406,7 @@ await waitFor("document.querySelector('#metric-series').textContent === '0' && d
 assert.equal(await evaluate("performance.timeOrigin"), beforeFreshRestartTimeOrigin);
 assert.equal(await evaluate("document.querySelector('#source-meta').textContent"), beforeFreshRestartSource);
 assert.equal(await evaluate("document.querySelector('#workspace-title').textContent"), "fig1.png");
-assert.equal(await evaluate("location.search"), "");
+assert.equal(await evaluate("location.search"), new URL(appUrl).search);
 assert.equal(await evaluate("document.querySelectorAll('.data-point-row').length"), 0);
 assert.equal(await evaluate("document.querySelector('#trace-refinement-tools').hidden"), true);
 assert.notEqual(await evaluate("document.querySelector('#autosave-status').textContent"), "已恢复草稿");
@@ -1237,12 +1475,13 @@ await evaluate(`(async () => {
   const enter = new Event('dragenter', { bubbles: true, cancelable: true });
   Object.defineProperty(enter, 'dataTransfer', { value: transfer });
   document.dispatchEvent(enter);
-  if (document.querySelector('#image-drop-overlay').hidden) throw new Error('drop overlay did not open');
+  const dropOverlay=document.querySelector('.experimental-pdf-drop') ?? document.querySelector('#image-drop-overlay');
+  if (dropOverlay.hidden) throw new Error('drop overlay did not open');
   const drop = new Event('drop', { bubbles: true, cancelable: true });
   Object.defineProperty(drop, 'dataTransfer', { value: transfer });
   document.dispatchEvent(drop);
   if (!drop.defaultPrevented) throw new Error('image drop was not accepted');
-  if (!document.querySelector('#image-drop-overlay').hidden) throw new Error('drop overlay did not close');
+  if (!dropOverlay.hidden) throw new Error('drop overlay did not close');
 })()`);
 await waitFor("document.querySelector('#workspace-title').textContent === 'marker-smoke.png'");
 await waitFor("document.querySelector('#plot-status').textContent.includes('px')");
@@ -1427,7 +1666,7 @@ await clickAtNaturalPoint('#pick-seed',140,50);
 await waitForComputeIdle();
 assert.equal(await evaluate("document.querySelector('#clear-trace-corridor').disabled"),false,
   "the first target pick must preserve a deliberately prepared Pen corridor");
-assert.equal(await evaluate("document.querySelector('#trace-corridor-status').textContent"),'Painted area only');
+assert.equal(await evaluate("document.querySelector('#trace-corridor-status').textContent"),'Painted sections constrained · extension at stroke ends');
 await clickAtNaturalPoint('#add-guide',140,180);
 await waitForComputeIdle();
 await clickAtNaturalPoint('#add-guide',140,240);
@@ -1630,6 +1869,8 @@ await evaluate(`(async () => {
   document.dispatchEvent(drop);
 })()`);
 await waitFor("document.querySelector('#workspace-title').textContent==='same-color-guidance-smoke.png'");
+// The filename is set on decode; automatic plot detection runs in the next frame.
+await waitFor("document.querySelector('#plot-status').textContent.includes('px')");
 await waitForComputeIdle();
 assert.equal(await evaluate("document.querySelector('#strict-guide').checked"),false);
 await evaluate(`(() => {
@@ -1822,6 +2063,78 @@ await evaluate("document.querySelector('[data-language=\"zh\"]').click()");
 assert.equal(await evaluate("document.querySelector('#calibration-series-target option[value=\"all\"]').textContent"),'全部已存曲线');
 assert.deepEqual(consoleErrors, []);
 
+// Manual picking uses the same editor/exports, but has neither a sampled
+// colour nor a seed. Start from a calibrated project on the current raster.
+async function loadPickProject(project) {
+  await evaluate(`(() => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([${JSON.stringify(JSON.stringify(project))}], "picks.json", {type:"application/json"}));
+    const input = document.querySelector("#project-upload");
+    input.files = transfer.files; input.dispatchEvent(new Event("change", {bubbles:true}));
+  })()`);
+}
+const setPicking = mode => evaluate(`(() => {
+  const select = document.querySelector("#extraction-mode");
+  if (select.disabled) throw Error("Extraction mode is locked");
+  select.value = ${JSON.stringify(mode)}; select.dispatchEvent(new Event("change"));
+})()`);
+await loadPickProject({...scatterProject, activeCurve:null, series:[], exportSettings:{csvDensity:"500"}});
+await waitFor("document.querySelectorAll('.series-item').length === 0 && !document.querySelector('#extraction-mode').disabled");
+assert.equal(await evaluate("document.querySelector('#extraction-mode').value"), "auto");
+await evaluate("document.querySelector('#pick-seed').click()"); // armed, but no seed yet
+await setPicking("manual");
+assert.equal(await evaluate("document.querySelector('#trace-primary-action').hidden && document.querySelector('#trace-assist-tools').hidden"), true);
+await clickNaturalPoint(5, 5); // outside ROI
+const clicks = [[155,80],[85,95],[85,125]];
+for (const point of clicks) await clickNaturalPoint(...point);
+await waitForComputeIdle();
+const picked = (await calibrationProject()).activeCurve;
+assert.equal(picked.parameters.extractionMode, "manual");
+assert.equal(picked.seedColor, null);
+assert.equal(picked.seed, null);
+assert.deepEqual(picked.anchors, []);
+assert.deepEqual(picked.rawPath, []);
+assert.ok(picked.path.every(p => p.origin === "manual" && !p.anchor));
+assertCoordinates(picked.path.map(p=>[p.x,p.y]), clicks, "manual click order including repeated X");
+for (const selector of ["#export-csv", "#export-txt"]) {
+  const rows = (await downloadText(selector)).trim().split("\n").slice(2)
+    .map(line => line.split(selector.endsWith("csv") ? "," : "\t").map(Number));
+  assertCoordinates(rows, clicks.map(([x,y])=>[(x-20)/220,(215-y)/200]), selector);
+}
+await pressArrow("ArrowRight", {shift:true});
+assert.ok(Math.abs((await calibrationProject()).activeCurve.path[2].x - 85.1) < 1e-8);
+await evaluate("document.querySelector('.data-point-row .point-delete-button').click()");
+assert.equal((await calibrationProject()).activeCurve.path.length,2);
+await evaluate("document.querySelector('#undo-action').click()");
+const beforeSavePicks = (await calibrationProject()).activeCurve.path;
+assert.equal(beforeSavePicks.length,3);
+await evaluate("document.querySelector('#save-series').click()");
+await setPicking("auto");
+const mixedProject = await calibrationProject();
+assert.equal(mixedProject.series[0].parameters.extractionMode,"manual");
+assert.deepEqual(mixedProject.series[0].path, beforeSavePicks);
+// Make a second curve automatically on the same raster. The density control
+// applies to that series, never to the manual series next to it in the file.
+await evaluate("document.querySelector('#target-style').value='markers'; document.querySelector('#target-style').dispatchEvent(new Event('change'))");
+await clickAtNaturalPoint("#pick-seed",35,45);
+await waitForComputeIdle();
+const combined = (await downloadText("#export-csv")).trimEnd().split("\n").slice(2).map(row=>row.split(","));
+assert.equal(combined.length,32);
+assert.ok(combined.slice(0,3).every(row => row.length === 4 && row.every(cell => cell !== "")));
+assert.ok(combined.slice(3).every(row => row[0] === "" && row[1] === "" && row[2] !== "" && row[3] !== ""));
+await evaluate("document.querySelector('#clear-curve').click()");
+await evaluate("document.querySelector('[data-action=edit]').click()");
+assert.equal(await evaluate("document.querySelector('#extraction-mode').value"),"manual");
+assert.equal((await calibrationProject()).activeCurve.seed,null);
+const edited = await calibrationProject();
+await evaluate("document.querySelector('[data-action=edit]').click()");
+await loadPickProject(edited);
+await waitFor("document.querySelectorAll('.data-point-row').length === 3");
+assert.equal(await evaluate("document.querySelector('#extraction-mode').value"),"manual");
+assert.deepEqual((await calibrationProject()).activeCurve.path, beforeSavePicks);
+assert.equal((await calibrationCsvRows()).length,3);
+console.log("Manual picking passed: one click per point, editing, calibration, CSV/TXT and project round-trip.");
+
 // Optional reproduction against the reported XRD screenshot. The image stays
 // local and is not a repository asset. Default CI covers the geometry in the
 // deterministic compute tests; local runs can also exercise real UI guides.
@@ -1864,7 +2177,50 @@ if (process.env.SCIDIGITIZER_XRD_IMAGE) {
   assert.deepEqual(consoleErrors, []);
 }
 
-process.stdout.write(`${JSON.stringify({ beforeSave, afterSave, localPenResults, automaticGuidance: {
+// Optional original screenshot; no third-party pixels are bundled or uploaded.
+if (process.env.SCIDIGITIZER_STEEP_WELL_IMAGE) {
+  const encoded = readFileSync(process.env.SCIDIGITIZER_STEEP_WELL_IMAGE).toString("base64");
+  await evaluate(`(() => {
+    const bytes=Uint8Array.from(atob(${JSON.stringify(encoded)}), c=>c.charCodeAt(0));
+    const transfer=new DataTransfer(); transfer.items.add(new File([bytes],"steep-well.png",{type:"image/png"}));
+    const drop=new Event("drop",{bubbles:true,cancelable:true});
+    Object.defineProperty(drop,"dataTransfer",{value:transfer}); document.dispatchEvent(drop);
+  })()`);
+  await waitFor("document.querySelector('#workspace-title').textContent === 'steep-well.png'");
+  await waitForComputeIdle();
+  for (const click of [[355,130],[366,779],[470,366],[700,402]]) {
+    await clickAtNaturalPoint("#pick-seed", ...click);
+    await waitForComputeIdle();
+    const project = JSON.parse(await downloadText("#export-project"));
+    const curve = project.activeCurve;
+    assert.ok(project.plotRect.top < 30 && project.plotRect.bottom >= 798);
+    assert.equal(curve.traceStale,false);
+    assert.equal(curve.path.length,100);
+    assert.equal(curve.anchors.length,1);
+    assert.equal(curve.traceCorridorOperations.length,0);
+    assert.equal(curve.parameters.resolvedOrientation,"parametric");
+    assert.ok(curve.path.some(p=>p.x<362 && p.y<=35));
+    assert.ok(curve.path.some(p=>p.x<374 && p.y>=777));
+    assert.ok(curve.path.some(p=>p.x>=1138 && Math.abs(p.y-407)<3));
+    assert.ok(!curve.path.some(p=>p.x>550 && p.y<300), "must not trace the legend");
+    // Check both sides at the same Y, not merely the path's bounding box.
+    // These are visible raster landmarks, not the author's numerical data.
+    for (const [x, y] of [[355,100],[359,600],[383,600],[405,435],[470,366],[700,402],[1080,407]]) {
+      const distances = curve.path.slice(1).map((b, i) => {
+        const a = curve.path[i], dx = b.x - a.x, dy = b.y - a.y;
+        const t = Math.max(0, Math.min(1, ((x-a.x)*dx+(y-a.y)*dy)/(dx*dx+dy*dy || 1)));
+        return Math.hypot(x-a.x-t*dx, y-a.y-t*dy);
+      });
+      assert.ok(Math.min(...distances) < 4, `lost visible stroke near ${x},${y} after click ${click}`);
+    }
+    const hidden = curve.rawPath.filter(p => p.x < 430 && p.y >= 409 && p.y <= 414);
+    assert.ok(hidden.length && hidden.every(p => !p.observed), "covered pixels are not observations");
+  }
+  assert.deepEqual(consoleErrors, []);
+  console.log("Steep-well screenshot: four single clicks retained the wall, minimum and tail.");
+}
+
+process.stdout.write(`${JSON.stringify({ beforeSave, afterSave, localPenResults, bluePenResults, lateBluePenResults, fullRedPenResults, automaticGuidance: {
   points: automaticCurve.path.length, guides: automaticCurve.anchors.length,
   enhancedRawPoints: automaticCurve.rawPath.filter(p=>p.automaticGuidance).length,
   manualConstraint: automaticCurve.parameters.strictGuidance,
