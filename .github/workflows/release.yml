@@ -95,11 +95,11 @@ jobs:
             else
               gh release edit "$TAG" --title "$TITLE" "${RELEASE_FLAGS[@]}"
             fi
+            gh release upload "$TAG" dist-desktop/releases/*
           else
             if [[ -f "$NOTES" ]]; then
-              gh release create "$TAG" --verify-tag --title "$TITLE" --notes-file "$NOTES" "${RELEASE_FLAGS[@]}"
+              gh release create "$TAG" dist-desktop/releases/* --verify-tag --title "$TITLE" --notes-file "$NOTES" "${RELEASE_FLAGS[@]}"
             else
-              gh release create "$TAG" --verify-tag --title "$TITLE" --generate-notes "${RELEASE_FLAGS[@]}"
+              gh release create "$TAG" dist-desktop/releases/* --verify-tag --title "$TITLE" --generate-notes "${RELEASE_FLAGS[@]}"
             fi
           fi
-          gh release upload "$TAG" dist-desktop/releases/*

@@ -633,9 +633,9 @@
           appScript.type = "module";
           appScript.src = "src/app.js?v=0.21.0";
         }
-        // Only the local server with the pinned PDF runtime enables this.
-        // Static, file:// and desktop builds keep their image-only entry.
-        if (document.currentScript.hasAttribute("data-local-pdf")) {
+        // The local server and prepared Pages site have a PDF runtime.
+        // Opening this HTML directly, or in the desktop app, stays image-only.
+        if (window.location.protocol !== "file:" && document.currentScript.hasAttribute("data-local-pdf")) {
           const raster = document.querySelector("main.app-shell");
           raster.hidden = new URLSearchParams(location.search).get("workspace") !== "image";
           const css = document.createElement("link");

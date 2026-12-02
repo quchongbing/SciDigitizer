@@ -496,7 +496,10 @@ assert.equal(interactiveRenderAudit.imageDraws, 0, "pointer movement must not re
 assert.equal(interactiveRenderAudit.overlayImageDraws, 0, "the overlay must remain transparent over the stable image layer");
 assert.equal(interactiveRenderAudit.overlayClears, 1, "pointer movement should be coalesced into one animation-frame draw");
 assert.equal(await evaluate("document.querySelectorAll('[data-language]').length"), 2);
-const localPdf = await evaluate("!!document.querySelector('[data-local-pdf]')");
+const localPdf = await evaluate("location.protocol !== 'file:' && !!document.querySelector('[data-local-pdf]')");
+if (!localPdf) {
+  assert.equal(await evaluate("document.getElementById('experimental-pdf-view')"), null);
+}
 const importHeading = localPdf ? ["Import files","导入文件"] : ["Choose image","选择图像"];
 await waitFor(`document.documentElement.lang === 'en' && document.querySelector('.panel-section h2').textContent === ${JSON.stringify(importHeading[0])}`);
 assert.equal(await evaluate("document.querySelector('[data-language=\"en\"]').getAttribute('aria-pressed')"), "true");

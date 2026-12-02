@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -257,6 +257,41 @@ try {
     await until(()=>evaluate('!document.querySelector(".workbench-import-error").hidden && !document.querySelector("#pdf-import-home").hidden'),"unsupported content does not leave landing");
     await dropFile(dropped,{expectPdf:false});
     await until(()=>evaluate('!document.querySelector("main.app-shell").hidden && document.querySelector("#workspace-title").textContent==="drop-first.png"'),"image drop on neutral home");
+    const imagePoint = async (x,y) => {
+      const position = await evaluate(`(() => {
+        const el=document.querySelector("#plot-canvas"), r=el.getBoundingClientRect();
+        return [r.left+${x}*r.width/el.width,r.top+${y}*r.height/el.height];
+      })()`);
+      await mouse("mousePressed",position,1); await mouse("mouseReleased",position,0);
+    };
+    await evaluate(`(() => {
+      for (const [id,value] of [["x-value-1",0],["x-value-2",8],["y-value-1",7],["y-value-2",1],
+        ["x-label","k"],["y-label","W"],["series-label","Image acceptance"]]) {
+        const field=document.getElementById(id);
+        field.value=value;
+        field.dispatchEvent(new Event("input",{bubbles:true}));
+      }
+    })()`);
+    for (const [id,x,y] of [["pick-x-1",75,324],["pick-x-2",546,324],["pick-y-1",75,31],["pick-y-2",75,324]]) {
+      await evaluate(`document.getElementById("${id}").click()`);
+      await imagePoint(x,y);
+    }
+    await evaluate(`(() => {
+      const field=document.getElementById("extraction-mode");
+      field.value="manual"; field.dispatchEvent(new Event("change",{bubbles:true}));
+    })()`);
+    await imagePoint(220,280);
+    await imagePoint(340,200);
+    assert.ok(await evaluate('!document.querySelector("#export-csv").disabled'),"image points can be exported");
+    await evaluate('document.querySelector("#export-csv").click()');
+    const imageCsv = await saved(".csv");
+    const imageRows = imageCsv.replace(/^\uFEFF/,"").trimEnd().split(/\r?\n/);
+    assert.deepEqual(imageRows.slice(0,2),["Image acceptance,","k,W"]);
+    assert.equal(imageRows.length,4);
+    assert.ok(imageRows.slice(2).every(row => row.split(",").length===2 && row.split(",").every(cell=>cell && Number.isFinite(Number(cell)))));
+    const imageFile = (await readdir(downloads)).find(name => name.endsWith(".csv"));
+    await unlink(join(downloads,imageFile));
+    console.log("Chrome: downloaded and verified calibrated image CSV from the dropped PNG.");
     await evaluate('document.querySelector("#experimental-pdf-mode").click()');
     await pickFile("#pdf-home-import",png);
     await until(()=>evaluate('document.querySelector("#source-meta").textContent.includes("local-import.png") && document.querySelector("#plot-image-canvas").width===578'),"PNG loaded through the image picker");
