@@ -1,8 +1,8 @@
 # Installation / 安装
 
-SciDigitizer is available as a small desktop application and as a browser edition that requires no installation. Images and extracted data stay on the user's computer in both editions.
+SciDigitizer is available as a desktop application and as a browser edition that requires no installation. Both open PDFs and images locally. The desktop packages include PDF.js, so an installed system WebView is the only web runtime needed.
 
-SciDigitizer 提供轻量桌面版，也提供无需安装的在线版。两种版本都只在用户自己的电脑上处理图片和数据。
+SciDigitizer 提供桌面版和无需安装的在线版。两种版本都在用户电脑上处理 PDF 和图片。桌面包已内置 PDF.js，安装好系统 WebView 后可离线使用。
 
 - [Releases / 桌面版下载](https://github.com/quchongbing/SciDigitizer/releases)
 - [Browser edition / 在线使用](https://quchongbing.github.io/SciDigitizer/)
@@ -70,14 +70,14 @@ sudo apt remove scidigitizer
 3. If it does not start, open the file's **Properties → Permissions** and allow it to run as a program.
 4. Ensure that GTK 3 and WebKitGTK 4.1 or 4.0 are installed from the distribution's package manager.
 
-The portable ZIP is not fully self-contained: it deliberately reuses the Linux system WebView to keep the download near one megabyte.
+The portable ZIP includes the PDF runtime but reuses the Linux system WebView. Install GTK and WebKitGTK as needed.
 
 1. 根据电脑架构选择压缩包：x86_64/AMD64 使用 `linux-x64.zip`，ARM64/AArch64 使用 `linux-arm64.zip`。
 2. 解压后，在文件管理器中双击 `SciDigitizer`。
 3. 如果不能启动，请打开文件的**属性 → 权限**，允许其作为程序执行。
 4. 使用当前发行版的软件包管理器安装 GTK 3，以及 WebKitGTK 4.1 或 4.0。
 
-Linux 便携版并非包含所有系统库；为了把下载体积控制在约 1 MB，它会复用系统的 WebView。
+Linux 便携版内置 PDF 运行时，但需要系统提供 GTK 和 WebKitGTK。
 
 ## macOS
 

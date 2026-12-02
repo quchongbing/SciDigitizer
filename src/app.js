@@ -24,23 +24,23 @@ import {
   validateCalibration,
   valueStepForPixelNudge,
   valueToPixel,
-} from "./core.js?v=0.21.0";
+} from "./core.js?v=0.21.1";
 
 import {
   isDuplicateGuidePoint,
   prepareRestoredTrace,
   prepareTraceOutput,
   selectExistingDataPoints,
-} from "./trace-output.js?v=0.21.0";
+} from "./trace-output.js?v=0.21.1";
 
-import { runComputeOperation } from "./compute-engine.js?v=0.21.0";
-import { createComputeClient } from "./compute-client.js?v=0.21.0";
+import { runComputeOperation } from "./compute-engine.js?v=0.21.1";
+import { createComputeClient } from "./compute-client.js?v=0.21.1";
 
 import {
   pickRasterImageFile,
   rasterImageDisplayName,
   validateRasterImageFile,
-} from "./image-import.js?v=0.21.0";
+} from "./image-import.js?v=0.21.1";
 
 import {
   alignmentCorrectionDegrees,
@@ -48,27 +48,27 @@ import {
   normalizeRotationDegrees,
   renderRotatedImage,
   splitRotationDegrees,
-} from "./image-transform.js?v=0.21.0";
+} from "./image-transform.js?v=0.21.1";
 
 import {
   cloneSerializable,
   createEditSession,
   fingerprintImageData,
-} from "./edit-session.js?v=0.21.0";
+} from "./edit-session.js?v=0.21.1";
 
 import {
   detectFrameQuadrilateral,
   detectPerspectiveFrame,
   estimateAxisSkew,
   warpPerspectiveRgba,
-} from "./image-geometry.js?v=0.21.0";
+} from "./image-geometry.js?v=0.21.1";
 
 import {
   initializeI18n,
   refreshTranslations,
   setLanguage,
   translateMessage,
-} from "./i18n.js?v=0.21.0";
+} from "./i18n.js?v=0.21.1";
 
 initializeI18n();
 
@@ -175,7 +175,7 @@ let targetSelectionSequence = 0;
 let traceTaskSequence = 0;
 
 const computeClient = createComputeClient({
-  workerUrl: new URL("src/trace-worker.js?v=0.21.0", document.baseURI).href,
+  workerUrl: new URL("src/trace-worker.js?v=0.21.1", document.baseURI).href,
 });
 
 function currentComputeImage() {
@@ -5558,7 +5558,7 @@ $("#export-project").addEventListener("click", async () => {
       calibration: currentCalibrationSnapshot(),
       calibrationBeforeSeriesEdit: state.calibrationBeforeSeriesEdit,
     },
-    extractor: { name: "SciDigitizer", version: "0.21.0", engine: "parametric-orientation-adaptive-bilingual-occlusion-pattern-gap-ensemble-risk-ranked-review-low-friction-import-responsive-worker-guided-color-centerline-multicurve-core" },
+    extractor: { name: "SciDigitizer", version: "0.21.1", engine: "parametric-orientation-adaptive-bilingual-occlusion-pattern-gap-ensemble-risk-ranked-review-low-friction-import-responsive-worker-guided-color-centerline-multicurve-core" },
   };
   const saved = await downloadBlob(`${JSON.stringify(project, null, 2)}\n`, "application/json", `${baseName()}-project.json`);
   if (saved) showToast("项目文件已保存，可恢复标定、参数和路径");

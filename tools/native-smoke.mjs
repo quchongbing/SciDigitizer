@@ -8,16 +8,21 @@ import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { extractArchive, hostPackageSuffixes, localPackageRoot } from "./desktop-platform.mjs";
 import { verifyPackageContents } from "./verify-release.mjs";
+import { projectFixturePdf } from "../experiments/pdf-vector/fixture-pdf.mjs";
+import { testNativeWorkbench } from "./native-workbench-probe.mjs";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 const packages = process.argv[2] ?? localPackageRoot(root);
 const metadata = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-const suffix = hostPackageSuffixes().find((name) => name.endsWith(`${process.arch}.zip`));
+const suffix = process.platform === "linux" && process.arch === "arm64"
+  ? "linux-arm64.zip"
+  : hostPackageSuffixes().find((name) => name.endsWith(`${process.arch}.zip`));
 const scratch = await mkdtemp(join(tmpdir(), "scidigitizer-native-smoke-"));
 const extracted = join(scratch, "unpacked");
 const foreignCwd = join(scratch, "foreign cwd 测试");
 await mkdir(foreignCwd);
-const proof = join(scratch, "native-write-proof.txt");
+const imagePath = join(scratch, "native-image.csv");
+const pdfPath = join(scratch, "native-pdf.csv");
 const callback = "/__native_smoke_" + randomBytes(16).toString("hex");
 let child;
 let timeout;
@@ -28,34 +33,7 @@ const requests = [];
 const result = new Promise((resolve) => { settle = resolve; });
 
 function probeScript() {
-  // Only the test server injects this probe. No test hooks or extra native
-  // permissions are shipped in the app. Test the real embedded app in its WebView.
-  return `<script>
-  (() => {
-    let sent = false;
-    const report = async (value) => {
-      if (sent) return;
-      sent = true;
-      await fetch(${JSON.stringify(callback)}, {method: 'POST', body: JSON.stringify(value)});
-    };
-    window.addEventListener('error', event => report({error: String(event.message)}));
-    window.addEventListener('unhandledrejection', event => report({error: String(event.reason)}));
-    const timer = setInterval(async () => {
-      const canvas = document.querySelector('#plot-image-canvas');
-      fetch(${JSON.stringify(callback + "/state")}, {method: 'POST', body: JSON.stringify({
-        canvasWidth: canvas?.width, emptyHidden: document.querySelector('#empty-state')?.hidden,
-        bridge: !!window.SciDigitizerDesktop, nativeAPI: !!window.Neutralino
-      })}).catch(() => {});
-      if (!canvas || canvas.width < 300 || !document.querySelector('#empty-state')?.hidden
-        || !window.SciDigitizerDesktop || !window.Neutralino) return;
-      clearInterval(timer);
-      try {
-        await Neutralino.filesystem.writeBinaryFile(${JSON.stringify(proof)}, new TextEncoder().encode('native smoke ok').buffer);
-        await report({ok: true, width: canvas.width, height: canvas.height});
-      } catch (error) { await report({error: String(error?.message || error)}); }
-    }, 200);
-  })();
-  </script>`;
+  return `<script>void(${testNativeWorkbench})(${JSON.stringify({ callback, imagePath, pdfPath })});</script>`;
 }
 
 async function listen(server) {
@@ -106,10 +84,21 @@ const harness = createServer(async (request, response) => {
       response.writeHead(400).end();
       return;
     }
-    if (requests.length < 20) requests.push(new URL(request.url, "http://localhost").pathname);
+    if (request.url === callback + "/fixture") {
+      response.writeHead(200, {"content-type": "application/pdf"}).end(projectFixturePdf());
+      return;
+    }
+    if (requests.length < 80) requests.push(new URL(request.url, "http://localhost").pathname);
     const { status, type, bytes } = await loadEmbeddedResource(request.url);
-    response.writeHead(status, { "content-type": type });
-    response.end(type.includes("text/html") ? bytes.toString("utf8").replace("</head>", probeScript() + "</head>") : bytes);
+    const port=new URL(origin).port;
+    response.writeHead(status, { "content-type": type, "content-security-policy": [
+      "default-src 'self' blob: data:", "style-src 'self' 'unsafe-inline'",
+      "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:",
+      `connect-src 'self' ws://127.0.0.1:${port} ws://localhost:${port}`,
+      "worker-src 'self' blob:",
+    ].join("; ") });
+    response.end(request.url === "/" && type.includes("text/html")
+      ? bytes.toString("utf8").replace("</head>", probeScript() + "</head>") : bytes);
   } catch (error) {
     settle({ error: error.message });
     response.writeHead(500).end("Native smoke proxy failed");
@@ -129,16 +118,22 @@ try {
   await listen(harness);
   child = spawn(executable, [
     `--port=${appPort}`, `--url=http://127.0.0.1:${harness.address().port}/`,
-    "--window-hidden=true", "--window-use-saved-state=false",
+    "--window-hidden=false", "--window-use-saved-state=false",
   ], { cwd: foreignCwd, stdio: ["ignore", "ignore", "pipe"] });
   child.stderr.on("data", (data) => { nativeErrors = (nativeErrors + data.toString()).slice(-3000); });
   child.once("error", (error) => settle({ error: error.message }));
   child.once("exit", (code, signal) => settle({ error: `Native app exited before readiness: ${signal ?? code}` }));
-  timeout = setTimeout(() => settle({ error: "Native WebView did not load the sample and complete the native write within 45 seconds." }), 45000);
+  timeout = setTimeout(() => settle({ error: "Native WebView did not complete the packaged image and PDF export checks." }), 60000);
   const report = await result;
-  if (!report.ok) throw new Error(`${report.error ?? "Native smoke failed."}\nLast WebView state: ${JSON.stringify(lastState)}\nResource requests: ${requests.join(", ")}\n${nativeErrors}`);
-  if (await readFile(proof, "utf8") !== "native smoke ok") throw new Error("Native file-write proof is missing or invalid.");
-  console.log(`Native ${process.platform}/${process.arch}: sample ${report.width}×${report.height}, embedded resources, Unicode working directory and native file write passed.`);
+  if (!report.ok) throw new Error(`${report.error ?? "Native smoke failed."}\nPDF status: ${report.status ?? "—"}\nImage state: ${JSON.stringify(report.image)}\nLast WebView state: ${JSON.stringify(lastState)}\nResource requests: ${requests.join(", ")}\n${nativeErrors}`);
+  for (const [file,label,headers,count] of [[imagePath,"Native image,","k,W",2],[pdfPath,"Native PDF,","x,y",3]]) {
+    const rows=(await readFile(file,"utf8")).replace(/^\uFEFF/,"").trimEnd().split(/\r?\n/);
+    if (rows[0]!==label || rows[1]!==headers || rows.length!==count+2 ||
+        rows.slice(2).some(row=>row.split(",").length!==2 || row.split(",").some(value=>!value || !Number.isFinite(Number(value))))) {
+      throw new Error(`Invalid native CSV (${label}): ${JSON.stringify(rows)}`);
+    }
+  }
+  console.log(`Native ${process.platform}/${process.arch}: image and PDF import, workspace switching, calibrated CSV and native file writing passed.`);
 } finally {
   clearTimeout(timeout);
   if (child && child.exitCode === null && child.signalCode === null) {

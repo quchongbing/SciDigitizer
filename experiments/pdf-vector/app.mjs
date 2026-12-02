@@ -940,10 +940,15 @@ async function openFile(file) {
   }
 }
 
-function download(content, filename) {
+async function download(content, filename) {
+  // The packaged PDF frame is same-origin with the native bridge.
+  let nativeSave;
+  try { nativeSave = window.parent.SciDigitizerDesktop?.saveBlob; } catch { /* Cross-origin embedding. */ }
+  if (nativeSave) return await nativeSave(content,{fileName:filename});
   const url = URL.createObjectURL(content);
   node("a",{href:url,download:filename}).click();
   setTimeout(() => URL.revokeObjectURL(url),1000);
+  return true;
 }
 
 // Resolve saved IDs against the original PDF, processing one page at a time.
@@ -979,13 +984,15 @@ function snapshotPanels() {
   rememberPage();
   return structuredClone([...panels.values()]);
 }
-function saveProject() {
+async function saveProject() {
   if (!source || !page || !panels.size) return;
   const items=snapshotPanels();
   const file=new Blob([JSON.stringify(projectRecord(source,items,activePanel ?? items[0].id))],{type:"application/json"});
   if (file.size>MAX_BYTES) { status(()=>t("项目文件过大。","Project file is too large."),true); return; }
-  download(file,name.replace(/\.pdf$/i,"")+"-subplots.json");
-  status(()=>t("已导出子图项目。请保留原 PDF。","Project exported. Keep the original PDF."));
+  try {
+    if (await download(file,name.replace(/\.pdf$/i,"")+"-subplots.json"))
+      status(()=>t("已导出子图项目。请保留原 PDF。","Project exported. Keep the original PDF."));
+  } catch (error) { status(()=>error.message,true); }
 }
 
 async function importProject(file) {
@@ -1030,7 +1037,7 @@ async function saveAllCsv() {
     });
     if (doc!==pdf) return;
     const csv=pairedCsv(items.flatMap(p=>byId.get(p.id) ?? []));
-    download(new Blob([csv],{type:"text/csv;charset=utf-8"}),name.replace(/\.pdf$/i,"")+"-subplots.csv");
+    if (!await download(new Blob([csv],{type:"text/csv;charset=utf-8"}),name.replace(/\.pdf$/i,"")+"-subplots.csv") || doc!==pdf) return;
     status(()=>t(`已导出 ${byId.size} 个子图的 ${count} 条曲线。`,`Exported ${count} curves from ${byId.size} subplots.`));
   } catch (error) { if (doc===pdf) status(()=>error.message,true); }
   finally { exporting=false; updateControls(); }
@@ -1071,7 +1078,7 @@ async function convertToImage() {
   }
 }
 
-function save(kind) {
+async function save(kind) {
   const chosen = chosenCurves();
   if (!chosen.length || !rect || (kind==="svg" && targetKind==="markers")) return;
   try {
@@ -1082,8 +1089,8 @@ function save(kind) {
       : detail ? exportDetailedCsv(chosen,calibration,curveNames,assignments,language)
       : exportCsv(chosen,calibration,curveNames,assignments,language);
     const suffix = svg ? ".svg" : detail ? "-details.csv" : ".csv";
-    download(new Blob([content],{type:svg ? "image/svg+xml" : "text/csv;charset=utf-8"}),
-      `${name.replace(/\.pdf$/i,"")}-p${pageNum}-${targetKind==="markers" ? "markers" : "vectors"}${suffix}`);
+    if (!await download(new Blob([content],{type:svg ? "image/svg+xml" : "text/csv;charset=utf-8"}),
+      `${name.replace(/\.pdf$/i,"")}-p${pageNum}-${targetKind==="markers" ? "markers" : "vectors"}${suffix}`)) return;
     if (targetKind==="markers") {
       const count=chosen.reduce((n,p)=>n+p.runs.length,0);
       status(() => t(`已导出 ${count} 个标记中心。`,`Exported ${count} marker ${count===1 ? "center" : "centers"}.`));

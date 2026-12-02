@@ -9,10 +9,10 @@ import {
   preferOrdinaryTraceFallback,
   refinePathCenterline,
   traceCurveThroughAnchors,
-} from "./core.js?v=0.21.0";
+} from "./core.js?v=0.21.1";
 
-import { traceParametricCurve, traceSteepTurn } from "./parametric-trace.js?v=0.21.0";
-import { prepareTraceOutput } from "./trace-output.js?v=0.21.0";
+import { traceParametricCurve, traceSteepTurn } from "./parametric-trace.js?v=0.21.1";
+import { prepareTraceOutput } from "./trace-output.js?v=0.21.1";
 
 function requireImage(image) {
   if (

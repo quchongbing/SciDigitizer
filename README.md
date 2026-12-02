@@ -7,7 +7,7 @@
 
 **[Open SciDigitizer online / 在线使用](https://quchongbing.github.io/SciDigitizer/)** · **[Desktop downloads / 桌面版下载](https://github.com/quchongbing/SciDigitizer/releases)** · **[Installation guide / 安装指南](docs/installation.md)**
 
-![Version](https://img.shields.io/badge/version-0.21.0-1666d8)
+![Version](https://img.shields.io/badge/version-0.21.1-1666d8)
 ![Local](https://img.shields.io/badge/data-local--only-00a9a5)
 ![Tests](https://img.shields.io/badge/tests-290%20passing-2f8f5b)
 ![License](https://img.shields.io/badge/license-MIT-f0c040)
@@ -51,7 +51,7 @@ SciDigitizer is a personal open-source project created by Chongbing Qu (瞿崇�
 ### 快速开始
 
 - 无需安装：直接打开[在线版](https://quchongbing.github.io/SciDigitizer/)。
-- 桌面使用：从 [Releases](https://github.com/quchongbing/SciDigitizer/releases) 下载约 1.0–1.4 MiB 的对应系统版本，并按照[安装指南](docs/installation.md)操作。
+- 桌面使用：从 [Releases](https://github.com/quchongbing/SciDigitizer/releases) 下载对应系统版本，按[安装指南](docs/installation.md)操作。桌面版内置 PDF 和图片工作区，安装好系统 WebView 后可以离线导入和导出。
 - 源码离线使用：保留下载或克隆目录的完整结构，直接双击根目录中的 `index.html`；无需启动服务器。
 - 本地工作台：运行 `npm run serve`，打开 `http://localhost:8000/`。点击「打开文件」或拖入文件，PDF 自动进入矢量工作区，PNG、JPEG、WebP 进入图片工作区；无需预选模式，提取后直接保存 CSV。首次缺少 PDF.js 时会按锁文件安装；安装后无需联网。双击 HTML 仍为纯图片模式。见 [PDF 使用说明](experiments/pdf-vector/README.md)。
 
@@ -97,7 +97,7 @@ SciDigitizer is a personal open-source project created by Chongbing Qu (瞿崇�
 ### Quick start
 
 - No installation: open the [browser edition](https://quchongbing.github.io/SciDigitizer/).
-- Desktop: download the approximately 1.0–1.4 MiB package for your system from [Releases](https://github.com/quchongbing/SciDigitizer/releases), then follow the [installation guide](docs/installation.md).
+- Desktop: download the package for your system from [Releases](https://github.com/quchongbing/SciDigitizer/releases) and follow the [installation guide](docs/installation.md). PDF and image workspaces are built in and work offline once the system WebView is installed.
 - Offline source copy: keep the downloaded or cloned directory intact and double-click the root `index.html`; no server is required.
 - Local workbench: run `npm run serve` and open `http://localhost:8000/`. Choose **Open file** or drop a file: PDFs open in the vector workspace, PNG/JPEG/WebP files in the image workspace. No manual mode selection is required. Extract and save CSV. The pinned PDF.js dependency is installed on first use if needed; subsequent runs work offline. Double-clicking the HTML remains image-only.
 

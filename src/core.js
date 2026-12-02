@@ -1,4 +1,4 @@
-import { skeletonizeMask, buildMaskGraph } from "./mask-geometry.js?v=0.21.0";
+import { skeletonizeMask, buildMaskGraph } from "./mask-geometry.js?v=0.21.1";
 
 export function clamp(value, minimum, maximum) {
   return Math.max(minimum, Math.min(maximum, value));

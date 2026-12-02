@@ -3,16 +3,18 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-const out = process.argv[2] ? resolve(process.argv[2]) : resolve(root, "build/pages");
 const pdf = "experiments/pdf-vector";
-const runtime = join(root, pdf, "node_modules/pdfjs-dist");
-const installed = JSON.parse(await readFile(join(runtime, "package.json"), "utf8"));
-const lock = JSON.parse(await readFile(join(root, pdf, "package-lock.json"), "utf8"));
-if (installed.version !== lock.packages["node_modules/pdfjs-dist"].version) {
-  throw new Error("Install the pinned PDF.js with npm ci --prefix experiments/pdf-vector.");
+export async function buildStaticWorkbench(out, { desktop = false } = {}) {
+  out = resolve(out);
+  const runtime = join(root, pdf, "node_modules/pdfjs-dist");
+  const installed = JSON.parse(await readFile(join(runtime, "package.json"), "utf8"));
+  const lock = JSON.parse(await readFile(join(root, pdf, "package-lock.json"), "utf8"));
+  if (installed.version !== lock.packages["node_modules/pdfjs-dist"].version) {
+    throw new Error("Install the pinned PDF.js with npm ci --prefix experiments/pdf-vector.");
 }
 const files = [
-  "LICENSE", "styles.css", "dist/app-file.js", "images/fig1.png", "src",
+  "LICENSE", "styles.css", "images/fig1.png", "src",
+  ...(desktop ? [] : ["dist/app-file.js"]),
   ...["app.mjs", "file-import.mjs", "geometry.mjs", "markers.mjs", "outline.mjs",
     "project.mjs", "tick-snap.mjs", "workbench.mjs", "styles.css", "workbench.css"].map(name => pdf + "/" + name),
 ];
@@ -44,5 +46,11 @@ for (const name of ["LICENSE", "cmaps", "standard_fonts", "iccs", "wasm",
   await mkdir(dirname(dst), { recursive: true });
   await cp(join(runtime, name), dst, { recursive: true, dereference: true, errorOnExist: true, force: false });
 }
-await writeFile(join(out, ".nojekyll"), "");
-console.log("Prepared static image and PDF workbench at " + out);
+if (!desktop) await writeFile(join(out, ".nojekyll"), "");
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const out = process.argv[2] ? resolve(process.argv[2]) : resolve(root, "build/pages");
+  await buildStaticWorkbench(out);
+  console.log("Prepared static image and PDF workbench at " + out);
+}

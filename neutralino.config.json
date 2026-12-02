@@ -1,7 +1,7 @@
 {
   "$schema": "https://raw.githubusercontent.com/neutralinojs/neutralinojs/main/schemas/neutralino.config.schema.json",
   "applicationId": "org.chongbingqu.scidigitizer",
-  "version": "0.21.0",
+  "version": "0.21.1",
   "applicationName": "SciDigitizer",
   "author": "Chongbing Qu (瞿崇兵)",
   "description": "Local-first scientific curve digitizer",

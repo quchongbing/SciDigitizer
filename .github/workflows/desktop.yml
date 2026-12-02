@@ -41,10 +41,26 @@ jobs:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: node -e "if (process.platform !== process.env.EXPECTED_PLATFORM || process.arch !== process.env.EXPECTED_ARCH) throw Error('Wrong native runner architecture')"
       - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm ci --prefix experiments/pdf-vector --ignore-scripts --no-audit --no-fund
       - run: npm run test:desktop
       - run: npm run desktop:update
       - run: npm run desktop:build
-      - name: Load sample in the native WebView and verify native file write
+      - name: Install Linux WebView test dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-0t64 libwebkit2gtk-4.1-0 xvfb xauth
+      - name: Test PDF and image CSV export in the packaged Linux WebView
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run desktop:smoke
+      - name: Verify the Debian package contains the tested executable
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "${RUNNER_TEMP}/scidigitizer-deb-check" "${RUNNER_TEMP}/scidigitizer-zip-check"
+          dpkg-deb -x dist-desktop/packages/linux-x64/*linux-x64.deb "${RUNNER_TEMP}/scidigitizer-deb-check"
+          unzip -q dist-desktop/packages/linux-x64/*linux-x64.zip -d "${RUNNER_TEMP}/scidigitizer-zip-check"
+          cmp "${RUNNER_TEMP}/scidigitizer-deb-check/usr/bin/scidigitizer" "${RUNNER_TEMP}/scidigitizer-zip-check/SciDigitizer"
+      - name: Test PDF and image CSV export in the packaged native WebView
         if: runner.os != 'Linux'
         run: npm run desktop:smoke
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -53,3 +69,28 @@ jobs:
           path: dist-desktop/packages/${{ matrix.platform }}-${{ matrix.arch }}/*
           if-no-files-found: error
           retention-days: 7
+
+  linux-arm64-smoke:
+    name: linux-arm64 packaged WebView
+    needs: native
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: linux-x64
+          path: dist-desktop/arm64-test-input
+      - name: Test the actual ARM64 package
+        run: |
+          test "$(node -p process.arch)" = arm64
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-0t64 libwebkit2gtk-4.1-0 xvfb xauth
+          xvfb-run -a npm run desktop:smoke -- dist-desktop/arm64-test-input

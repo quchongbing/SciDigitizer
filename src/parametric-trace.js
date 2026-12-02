@@ -1,10 +1,10 @@
-import { skeletonizeMask as skeletonize, buildMaskGraph as buildSkeletonGraph } from "./mask-geometry.js?v=0.21.0";
+import { skeletonizeMask as skeletonize, buildMaskGraph as buildSkeletonGraph } from "./mask-geometry.js?v=0.21.1";
 import {
   clamp,
   compositedColorDistance,
   inclusionMaskAllows,
   normalizeRect,
-} from "./core.js?v=0.21.0";
+} from "./core.js?v=0.21.1";
 
 const neighborOffsets = [
   [0, -1], [1, -1], [1, 0], [1, 1],

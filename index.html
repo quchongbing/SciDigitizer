@@ -8,7 +8,7 @@
       content="SciDigitizer — 面向科学论文曲线的本地半自动数值提取工具"
     />
     <title>SciDigitizer</title>
-    <link rel="stylesheet" href="styles.css?v=0.21.0" />
+    <link rel="stylesheet" href="styles.css?v=0.21.1" />
   </head>
   <body>
     <header class="topbar">
@@ -628,13 +628,13 @@
       (() => {
         const appScript = document.createElement("script");
         if (window.location.protocol === "file:") {
-          appScript.src = "dist/app-file.js?v=0.21.0";
+          appScript.src = "dist/app-file.js?v=0.21.1";
         } else {
           appScript.type = "module";
-          appScript.src = "src/app.js?v=0.21.0";
+          appScript.src = "src/app.js?v=0.21.1";
         }
-        // The local server and prepared Pages site have a PDF runtime.
-        // Opening this HTML directly, or in the desktop app, stays image-only.
+        // The local server, Pages and packaged desktop app have a PDF runtime.
+        // Opening the HTML directly via file:// stays image-only.
         if (window.location.protocol !== "file:" && document.currentScript.hasAttribute("data-local-pdf")) {
           const raster = document.querySelector("main.app-shell");
           raster.hidden = new URLSearchParams(location.search).get("workspace") !== "image";

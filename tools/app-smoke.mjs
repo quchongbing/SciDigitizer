@@ -813,13 +813,17 @@ assert.equal(await evaluate("document.querySelector('#exclude-trace').disabled")
 assert.equal(await evaluate("document.querySelector('#strict-guide').disabled"), false);
 assert.match(await evaluate("document.querySelector('#seed-status').textContent"), /1 个引导基准点/);
 await clickAtNaturalPoint("#add-guide", 320, 150);
+await waitForComputeIdle();
 assert.match(await evaluate("document.querySelector('#seed-status').textContent"), /2 个引导基准点/);
 assert.equal(await evaluate("document.querySelector('#undo-guide').disabled"), false);
 await rightClickNaturalPoint(320, 150);
+await waitForComputeIdle();
 assert.match(await evaluate("document.querySelector('#seed-status').textContent"), /1 个引导基准点/);
 await clickAtNaturalPoint("#add-guide", 320, 150);
+await waitForComputeIdle();
 assert.match(await evaluate("document.querySelector('#seed-status').textContent"), /2 个引导基准点/);
 await evaluate("document.querySelector('#undo-guide').click()");
+await waitForComputeIdle();
 assert.match(await evaluate("document.querySelector('#seed-status').textContent"), /1 个引导基准点/);
 await clickAtNaturalPoint("#add-guide", 320, 215);
 const guideClient = await clientPoint(320, 215);

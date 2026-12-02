@@ -4,18 +4,19 @@ SciDigitizer uses Neutralinojs for a small desktop wrapper while keeping the bro
 
 ## Size budget
 
-- Web resources embedded in the executable: at most 1 MiB.
+- Web resources, including the pinned PDF.js runtime and its legal notices, embedded in the executable: at most 10 MiB.
 - Each compressed platform release: target at most 8 MiB.
 - Electron, bundled Chromium, and dependency-heavy AppImages are intentionally excluded.
 
 The Linux application uses the system WebKitGTK library. A `.deb` package can install that dependency through the graphical software manager, but a fully self-contained Linux package cannot realistically remain only a few megabytes.
 
-Version `0.20.0-preview.3.19` measures 1.01 MiB for the Linux x64 `.deb`, 1.21–1.25 MiB for Linux portable ZIPs, 1.35 MiB for Windows x64, and 1.09–1.14 MiB for separate macOS arm64/x64 app ZIPs.
+The desktop and Pages workbenches use the same PDF assets. The desktop app does not fetch PDF.js at runtime.
 
 ## Developer commands
 
 ```bash
 npm install
+npm ci --prefix experiments/pdf-vector --ignore-scripts
 npm run desktop:update
 npm run desktop:build
 ```

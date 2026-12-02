@@ -9,7 +9,7 @@ import {
   resamplePixelPathAdaptive,
   resamplePixelPathGeometry,
   resamplePixelPathRoughness,
-} from "./core.js?v=0.21.0";
+} from "./core.js?v=0.21.1";
 
 function outputError(code, message) {
   const error = new Error(message);
